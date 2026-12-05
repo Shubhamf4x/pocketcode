@@ -1,5 +1,5 @@
 name: pocketcode
-description: Android chat client for OpenAI- and Anthropic-compatible APIs with document attachments and file export.
+description: Android chat client for OpenAI- and Anthropic-compatible APIs. Connect with your own API key.
 publish_to: 'none'
 version: 0.3.4+7
 

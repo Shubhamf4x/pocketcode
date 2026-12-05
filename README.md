@@ -1,6 +1,6 @@
 # PocketCode
 
-Chat with OpenAI- and Anthropic-compatible models on Android using your own API key. Attach images and documents, stream replies, and save generated files as PDF, Word, Markdown, TXT, CSV, or JSON.
+PocketCode lets you chat with OpenAI- and Anthropic-compatible models on Android. Connect your provider, switch between models, and keep your conversation history on your device.
 
 ## Install
 
