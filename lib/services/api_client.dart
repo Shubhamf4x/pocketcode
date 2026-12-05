@@ -1,40 +1,75 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:flutter/services.dart';
+import 'package:archive/archive.dart';
+import 'package:xml/xml.dart';
 
 import '../models/chat_message.dart';
 import '../models/provider_config.dart';
 import '../utils/endpoint_utils.dart';
+import 'pdf_text_extractor.dart';
 import 'sse_parser.dart';
+import 'reply_file.dart';
 
 class ChatDelta {
-  const ChatDelta({this.text = '', this.done = false});
+  const ChatDelta({
+    this.text = '',
+    this.done = false,
+    this.finishReason,
+    this.inputTokens,
+    this.outputTokens,
+  });
 
   final String text;
   final bool done;
+  final String? finishReason;
+  final int? inputTokens;
+  final int? outputTokens;
 }
 
 class ApiException implements Exception {
-  const ApiException(this.message, {this.statusCode});
+  const ApiException(this.message, {this.statusCode, this.retriable = false});
 
   final String message;
   final int? statusCode;
+
+  final bool retriable;
 
   @override
   String toString() => message;
 }
 
 class ApiClient {
-  const ApiClient();
+  ApiClient();
 
   static const _connectTimeout = Duration(seconds: 45);
   static const _idleTimeout = Duration(seconds: 120);
   static const _discoveryTimeout = Duration(seconds: 20);
-  static const _maxAnthropicOutputTokens = 64000;
   static const _maxAttachmentBytes = 20 * 1024 * 1024;
+
+  static const _defaultAnthropicMaxTokens = 8192;
+
+  static const _assumedDefaultMaxTokens = 2048;
+
+  static const _contextMarginTokens = 256;
+
+  static const _imageTokenEstimate = 800;
+
+  static const _inlineTextLimit = 120000;
+
+  Future<String> _readBody(http.StreamedResponse response, {required int limit}) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream.timeout(_discoveryTimeout)) {
+      if (bytes.length + chunk.length > limit) throw const ApiException('Provider response exceeds the size limit.');
+      bytes.add(chunk);
+    }
+    return utf8.decode(bytes.takeBytes(), allowMalformed: true);
+  }
 
   Future<List<String>> discoverModels(ProviderConfig provider, {String apiKey = ''}) async {
     if (provider.protocol != ProviderProtocol.openAiCompatible) {
@@ -44,15 +79,18 @@ class ApiClient {
     try {
       final key = apiKey.trim();
       if (key.isEmpty) throw const ApiException('No API key stored for this provider. Open Providers → Edit and re-enter the key.');
-      final response = await client
-          .get(EndpointUtils.modelsEndpoint(provider), headers: _headers(provider, key))
-          .timeout(_discoveryTimeout);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw ApiException(_errorBody(response.body, response.statusCode), statusCode: response.statusCode);
+      final request = http.Request('GET', EndpointUtils.modelsEndpoint(provider))
+        ..followRedirects = false
+        ..headers.addAll(_headers(provider, key));
+      final response = await client.send(request).timeout(_discoveryTimeout);
+      final ok = response.statusCode >= 200 && response.statusCode < 300;
+      final body = await _readBody(response, limit: ok ? 4 * 1024 * 1024 : 65536);
+      if (!ok) {
+        throw ApiException(_errorBody(body.replaceAll(key, '***'), response.statusCode), statusCode: response.statusCode);
       }
       final Object? decoded;
       try {
-        decoded = jsonDecode(response.body);
+        decoded = jsonDecode(body);
       } on FormatException {
         throw const ApiException('Model discovery returned invalid JSON.');
       }
@@ -64,13 +102,13 @@ class ApiClient {
       final models = data.whereType<Map<String, dynamic>>().map((item) => item['id']).whereType<String>().toSet().toList()..sort();
       return models;
     } on TimeoutException {
-      throw const ApiException('Model discovery timed out.');
+      throw const ApiException('Model discovery timed out.', retriable: true);
     } on SocketException {
-      throw const ApiException('Network unavailable. Check your connection and the endpoint host.');
+      throw const ApiException('Network unavailable. Check your connection and the endpoint host.', retriable: true);
     } on HandshakeException {
-      throw const ApiException('TLS handshake failed. Check the endpoint certificate or host.');
+      throw const ApiException('TLS handshake failed. Check the endpoint certificate or host.', retriable: true);
     } on http.ClientException catch (error) {
-      throw ApiException('Connection failed: ${_redact(error.message)}');
+      throw ApiException('Connection failed: ${_redact(error.message)}', retriable: true);
     } finally {
       client.close();
     }
@@ -84,29 +122,119 @@ class ApiClient {
     required String systemPrompt,
     required double temperature,
   }) async* {
+    final prompt = messages.where((m) => m.role == MessageRole.user).lastOrNull?.content ?? '';
+    final format = ReplyFile.combinedSummaryFormat(prompt);
+    Stream<ChatDelta> request(List<ChatMessage> context) => _streamOnce(
+      provider: provider, apiKey: apiKey, model: model, messages: context,
+      systemPrompt: systemPrompt, temperature: temperature,
+    );
+    if (format == null) {
+      yield* request(messages);
+      return;
+    }
+
+    final reply = StringBuffer();
+    String? finishReason;
+    int? inputTokens, outputTokens;
+    await for (final delta in request(messages)) {
+      reply.write(delta.text);
+      finishReason = delta.finishReason ?? finishReason;
+      inputTokens = delta.inputTokens ?? inputTokens;
+      outputTokens = delta.outputTokens ?? outputTokens;
+      if (delta.text.isNotEmpty) yield ChatDelta(text: delta.text);
+    }
+    final first = reply.toString();
+    bool hasFile(String text) => ReplyFile.find(text).any((p) => p.file.name.endsWith('.$format') && p.file.content.trim().isNotEmpty);
+    final needsFile = !hasFile(first);
+    final needsSummary = !ReplyFile.hasChatAnswer(first);
+    if ((needsFile || needsSummary) && (finishReason == null || const {'stop', 'end_turn', 'stop_sequence'}.contains(finishReason))) {
+      final correction = [
+        'Finish the missing part of my previous request.',
+        if (needsSummary) 'Give the requested summary as normal chat text outside any file block.',
+        if (needsFile) 'Generate the complete requested $format document inside a file block.',
+        'Return only the missing material.',
+      ].join(' ');
+      final now = DateTime.now();
+      final extra = StringBuffer();
+      int? extraInput, extraOutput;
+      await for (final delta in request([
+        ...messages.where((m) => m.isComplete),
+        if (first.isNotEmpty) ChatMessage(id: 'first-reply', role: MessageRole.assistant, content: first, createdAt: now),
+        ChatMessage(id: 'completion-request', role: MessageRole.user, content: correction, createdAt: now),
+      ])) {
+        extra.write(delta.text);
+        finishReason = delta.finishReason ?? finishReason;
+        extraInput = delta.inputTokens ?? extraInput;
+        extraOutput = delta.outputTokens ?? extraOutput;
+      }
+      if (extraInput != null) inputTokens = (inputTokens ?? 0) + extraInput;
+      if (extraOutput != null) outputTokens = (outputTokens ?? 0) + extraOutput;
+      final completion = extra.toString().trim();
+      final parts = [
+        if (needsSummary && ReplyFile.hasChatAnswer(completion)) ReplyFile.chatText(completion),
+        if (needsFile)
+          for (final part in ReplyFile.find(completion))
+            if (part.file.name.endsWith('.$format') && part.file.content.trim().isNotEmpty) completion.substring(part.start, part.end),
+      ];
+      if (parts.isNotEmpty) yield ChatDelta(text: '\n\n${parts.join('\n\n')}');
+      if ((needsSummary && !ReplyFile.hasChatAnswer(completion)) || (needsFile && !hasFile(completion))) {
+        throw const ApiException('The provider returned an incomplete summary and document reply after a follow-up.');
+      }
+    }
+    yield ChatDelta(done: true, finishReason: finishReason, inputTokens: inputTokens, outputTokens: outputTokens);
+  }
+
+  Stream<ChatDelta> _streamOnce({
+    required ProviderConfig provider,
+    required String apiKey,
+    required String model,
+    required List<ChatMessage> messages,
+    required String systemPrompt,
+    required double temperature,
+  }) async* {
     final key = apiKey.trim();
     if (key.isEmpty) {
       throw const ApiException('No API key stored for this provider. Open Providers → Edit and re-enter the key.');
     }
-    final preparedMessages = await _prepareMessages(messages);
-    final payload = jsonEncode(_body(provider, model, preparedMessages, systemPrompt, temperature));
+    final instructions = [if (systemPrompt.trim().isNotEmpty) systemPrompt.trim(), ReplyFile.instruction].join('\n\n');
+    final preparedMessages = await _prepareContext(provider, messages, instructions);
     final client = http.Client();
-    try {
+    Future<http.StreamedResponse> send(List<ChatMessage> context) {
       final request = http.Request('POST', _chatUri(provider))
+        ..followRedirects = false
         ..headers.addAll({..._headers(provider, key), 'content-type': 'application/json', 'accept': 'text/event-stream'})
-        ..bodyBytes = utf8.encode(payload);
-      final response = await client.send(request).timeout(_connectTimeout);
+        ..bodyBytes = utf8.encode(jsonEncode(_body(provider, model, context, instructions, temperature)));
+      return client.send(request).timeout(_connectTimeout);
+    }
+
+    try {
+      var response = await send(preparedMessages);
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final body = await response.stream.bytesToString().timeout(_discoveryTimeout, onTimeout: () => '');
-        throw ApiException(_errorBody(body, response.statusCode), statusCode: response.statusCode);
+        final body = (await _readBody(response, limit: 65536)).replaceAll(key, '***');
+        final hasBinaryPdf = preparedMessages.any((m) => m.attachments.any(_binaryPdf));
+        final rejectedPdf = response.statusCode == 413 ||
+            (response.statusCode == 400 && RegExp(r'file_data|base64 bytes of a PDF|file size|size limit', caseSensitive: false).hasMatch(body));
+        if (rejectedPdf && !hasBinaryPdf && body.contains('file_data') && body.toLowerCase().contains('pdf')) {
+          throw const ApiException('This provider accepts PDF uploads only. Export the attachment as PDF or plain text and reattach it.');
+        }
+        if (!hasBinaryPdf || !rejectedPdf) {
+          throw ApiException(_errorBody(body, response.statusCode), statusCode: response.statusCode);
+        }
+        response = await send(await _pdfFallback(preparedMessages));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          final detail = (await _readBody(response, limit: 65536)).replaceAll(key, '***');
+          throw ApiException('The provider also rejected the converted PDF. Try fewer pages or a vision-capable model. '
+              '${_errorBody(detail, response.statusCode)}', statusCode: response.statusCode);
+        }
       }
       final anthropic = provider.protocol == ProviderProtocol.anthropic;
+      var finished = false;
       await for (final event in SseEventAccumulator.fromBytes(response.stream.timeout(_idleTimeout))) {
         final data = event.data.trim();
         if (data.isEmpty) continue;
         if (data == '[DONE]') {
           yield const ChatDelta(done: true);
-          continue;
+          return;
         }
         final Map<String, dynamic> json;
         try {
@@ -114,40 +242,91 @@ class ApiClient {
         } on FormatException {
           continue;
         }
-        _assertNoStreamError(json);
-        yield anthropic ? _anthropicDelta(json, event.event) : _openAiDelta(json);
+        _assertNoStreamError(json, key);
+        final delta = anthropic ? _anthropicDelta(json, event.event) : _openAiDelta(json);
+        finished |= delta.done;
+        yield delta;
+        if (anthropic && (json['type'] ?? event.event) == 'message_stop') return;
       }
+      if (!finished) throw const ApiException('Provider stream ended before the reply was complete.');
     } on TimeoutException {
-      throw const ApiException('Request timed out. Check the endpoint and network.');
+      throw const ApiException('Request timed out. Check the endpoint and network.', retriable: true);
     } on SocketException {
-      throw const ApiException('Network unavailable. Check your connection and the endpoint host.');
+      throw const ApiException('Network unavailable. Check your connection and the endpoint host.', retriable: true);
     } on HandshakeException {
-      throw const ApiException('TLS handshake failed. Check the endpoint certificate or host.');
+      throw const ApiException('TLS handshake failed. Check the endpoint certificate or host.', retriable: true);
     } on http.ClientException catch (error) {
-      throw ApiException('Connection failed: ${_redact(error.message)}');
+      throw ApiException('Connection failed: ${_redact(error.message)}', retriable: true);
     } finally {
       client.close();
     }
   }
 
   ChatDelta _openAiDelta(Map<String, dynamic> json) {
+    int? inputTokens;
+    int? outputTokens;
+    final usage = json['usage'];
+    if (usage is Map<String, dynamic>) {
+      inputTokens = (usage['prompt_tokens'] as num?)?.toInt();
+      outputTokens = (usage['completion_tokens'] as num?)?.toInt();
+    }
     final choices = json['choices'];
-    if (choices is! List || choices.isEmpty) return const ChatDelta();
+    if (choices is! List || choices.isEmpty) {
+      return ChatDelta(inputTokens: inputTokens, outputTokens: outputTokens);
+    }
     final choice = choices.first;
-    if (choice is! Map<String, dynamic>) return const ChatDelta();
+    if (choice is! Map<String, dynamic>) {
+      return ChatDelta(inputTokens: inputTokens, outputTokens: outputTokens);
+    }
+    String? finishReason;
+    if (choice['finish_reason'] is String) finishReason = choice['finish_reason'] as String;
     final delta = choice['delta'];
     final content = delta is Map<String, dynamic> ? delta['content'] : null;
     final text = content is String ? content : (content is List ? _joinTextParts(content) : '');
-    return ChatDelta(text: text, done: choice['finish_reason'] != null);
+    final done = finishReason != null;
+    return ChatDelta(
+      text: text,
+      done: done,
+      finishReason: finishReason,
+      inputTokens: inputTokens,
+      outputTokens: outputTokens,
+    );
   }
 
   ChatDelta _anthropicDelta(Map<String, dynamic> json, String? eventName) {
-    final type = json['type'];
-    if (type == 'message_stop' || eventName == 'message_stop') return const ChatDelta(done: true);
+    final type = json['type'] ?? eventName;
+    if (type == 'message_stop') return const ChatDelta(done: true);
+    final usage = json['usage'];
+    int? inputTokens;
+    int? outputTokens;
+    String? finishReason;
+    final message = json['message'];
+    if (type == 'message_start' && message is Map && message['usage'] is Map) {
+      inputTokens = (message['usage']['input_tokens'] as num?)?.toInt();
+    }
+    if (usage is Map<String, dynamic> && usage['output_tokens'] is num) {
+      outputTokens = (usage['output_tokens'] as num).toInt();
+    }
     final delta = json['delta'];
-    if (delta is! Map<String, dynamic>) return const ChatDelta();
+    if (delta is! Map<String, dynamic>) {
+      return ChatDelta(inputTokens: inputTokens, outputTokens: outputTokens);
+    }
+    if (delta['stop_reason'] is String) {
+      finishReason = delta['stop_reason'] as String;
+      return ChatDelta(
+        done: true,
+        finishReason: finishReason,
+        inputTokens: inputTokens,
+        outputTokens: outputTokens,
+      );
+    }
     final text = delta['text'];
-    return ChatDelta(text: text is String ? text : '', done: delta['type'] == 'message_stop');
+    return ChatDelta(
+      text: text is String ? text : '',
+      done: delta['type'] == 'message_stop',
+      inputTokens: inputTokens,
+      outputTokens: outputTokens,
+    );
   }
 
   String _joinTextParts(List<dynamic> parts) {
@@ -166,6 +345,197 @@ class ApiClient {
       ? {'x-api-key': apiKey, 'anthropic-version': '2023-06-01'}
       : {'authorization': 'Bearer $apiKey'};
 
+  Future<List<ChatMessage>> _prepareContext(ProviderConfig provider, List<ChatMessage> messages, String system) async {
+    final retained = <ChatMessage>[];
+    var remaining = _contextBudget(provider, system.length ~/ 4 + 8);
+    var remainingBytes = 64 * 1024 * 1024;
+    for (final message in messages.reversed) {
+      if (!message.isComplete || message.role == MessageRole.system) continue;
+      if (message.content.trim().isEmpty && message.attachments.isEmpty) continue;
+      if (retained.isNotEmpty && (remaining <= 0 || (message.content.length / 4).ceil() > remaining)) break;
+      final attachments = <MessageAttachment>[];
+      var bytes = utf8.encode(message.content).length;
+      for (final attachment in message.attachments) {
+        final prepared = await _prepareAttachment(attachment, provider.protocol != ProviderProtocol.anthropic);
+        bytes += prepared.encoded?.length ?? (prepared.extractedText?.length ?? 0) * 2;
+        if (bytes > remainingBytes) break;
+        attachments.add(prepared);
+      }
+      if (bytes > remainingBytes) {
+        if (retained.isEmpty) throw const ApiException('Attachments exceed the request limit. Remove a file and retry.');
+        break;
+      }
+      final prepared = message.copyWith(attachments: attachments);
+      final entry = _contextEntryOrNull(provider, prepared);
+      if (entry == null) continue;
+      final cost = _estimateTokens(entry);
+      if (retained.isNotEmpty && cost > remaining) break;
+      retained.add(prepared);
+      remaining -= cost;
+      remainingBytes -= bytes;
+    }
+    while (retained.length > 1 && retained.last.role == MessageRole.assistant) {
+      retained.removeLast();
+    }
+    return retained.reversed.toList();
+  }
+
+  Future<MessageAttachment> _prepareAttachment(MessageAttachment attachment, bool extractPdf) async {
+    final lower = attachment.name.toLowerCase();
+    final office = lower.endsWith('.docx') || lower.endsWith('.xlsx') || lower.endsWith('.pptx') ||
+        attachment.mimeType.startsWith('application/vnd.openxmlformats-officedocument.');
+    final pdf = lower.endsWith('.pdf') || attachment.mimeType == 'application/pdf';
+    if (office) {
+      try {
+        final file = File(attachment.path);
+        if (await file.length() > _maxAttachmentBytes) throw const FormatException('File exceeds 20 MB.');
+        final text = await compute(_officeText, await file.readAsBytes());
+        return MessageAttachment(name: attachment.name, mimeType: 'text/plain', isImage: false, path: attachment.path, extractedText: text);
+      } catch (_) {
+        throw ApiException('Could not read "${attachment.name}". Export a text-based copy or a smaller PDF and reattach it.');
+      }
+    }
+    final text = pdf && extractPdf ? await _extractPdfText(attachment) : null;
+    final encoded = text == null ? attachment.encoded ?? await _readEncodedAttachment(attachment) : null;
+    if (pdf && text == null && encoded != null &&
+        !latin1.decode(base64Decode(encoded.substring(0, encoded.length.clamp(0, 1372)))).contains('%PDF-')) {
+      throw ApiException('"${attachment.name}" is not a valid PDF. Export the original document as PDF and reattach it.');
+    }
+    return MessageAttachment(name: attachment.name, mimeType: pdf ? 'application/pdf' : attachment.mimeType, isImage: attachment.isImage,
+        path: attachment.path, encoded: encoded, extractedText: text);
+  }
+
+  static String _officeText(Uint8List bytes) {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    var budget = 12 * 1024 * 1024;
+    XmlDocument read(ArchiveFile part) {
+      if (part.size > budget) throw const FormatException('Document is too large');
+      budget -= part.size;
+      return XmlDocument.parse(utf8.decode(part.content));
+    }
+
+    final text = StringBuffer();
+    final word = archive.findFile('word/document.xml');
+    if (word != null) {
+      for (final node in read(word).descendantElements) {
+        switch (node.name.local) {
+          case 'p': text.writeln();
+          case 't': text.write(node.innerText);
+          case 'tab': text.write('\t');
+          case 'br': text.writeln();
+        }
+        if (text.length > _inlineTextLimit) break;
+      }
+    } else {
+      List<ArchiveFile> numberedParts(RegExp pattern) {
+        int number(ArchiveFile file) => int.parse(pattern.firstMatch(file.name)![1]!);
+        return archive.files.where((file) => pattern.hasMatch(file.name)).toList()
+          ..sort((a, b) => number(a).compareTo(number(b)));
+      }
+      final strings = archive.findFile('xl/sharedStrings.xml');
+      final shared = strings == null ? const <String>[] :
+          read(strings).descendantElements.where((e) => e.name.local == 'si').map((e) => e.innerText).toList();
+      for (final part in numberedParts(RegExp(r'^xl/worksheets/sheet(\d+)\.xml$'))) {
+        text.writeln(part.name.split('/').last);
+        for (final cell in read(part).descendantElements.where((e) => e.name.local == 'c')) {
+          final value = cell.childElements.where((e) => e.name.local == 'v' || e.name.local == 'is').firstOrNull?.innerText;
+          if (value == null) continue;
+          final index = cell.getAttribute('t') == 's' ? int.tryParse(value) : null;
+          text.writeln('${cell.getAttribute("r") ?? ""} ${index != null && index >= 0 && index < shared.length ? shared[index] : value}');
+          if (text.length > _inlineTextLimit) break;
+        }
+        if (text.length > _inlineTextLimit) break;
+      }
+      for (final part in numberedParts(RegExp(r'^ppt/slides/slide(\d+)\.xml$'))) {
+        for (final node in read(part).descendantElements) {
+          if (node.name.local == 'p') text.writeln();
+          if (node.name.local == 't') text.write(node.innerText);
+          if (text.length > _inlineTextLimit) break;
+        }
+        if (text.length > _inlineTextLimit) break;
+      }
+    }
+    if (text.toString().trim().isEmpty) throw const FormatException('No readable text');
+    return text.toString().trim();
+  }
+
+  bool _binaryPdf(MessageAttachment a) => a.mimeType == 'application/pdf' && a.encoded != null;
+
+  Future<List<ChatMessage>> _pdfFallback(List<ChatMessage> messages) async {
+    final result = <ChatMessage>[];
+    var imageBytes = 0;
+    for (final message in messages) {
+      final attachments = <MessageAttachment>[];
+      for (final a in message.attachments) {
+        if (!_binaryPdf(a)) {
+          attachments.add(a);
+          continue;
+        }
+        try {
+          final pages = await const MethodChannel('pocketcode/documents').invokeMethod<Object>('readPdfPages', {'path': a.path});
+          if (pages is String && pages.isNotEmpty) {
+            attachments.add(MessageAttachment(name: a.name, mimeType: 'application/pdf', isImage: false, path: a.path, extractedText: pages));
+          } else if (pages is List && pages.isNotEmpty) {
+            for (final page in pages.cast<Uint8List>()) {
+              imageBytes += page.length;
+              if (imageBytes > 8 * 1024 * 1024) throw const ApiException('Send fewer PDF pages at once.');
+              attachments.add(MessageAttachment(name: a.name, mimeType: 'image/jpeg', isImage: true, path: a.path, encoded: base64Encode(page)));
+            }
+          } else {
+            throw const FormatException('No readable pages.');
+          }
+        } on PlatformException catch (error) {
+          throw ApiException('Could not convert "${a.name}". ${error.message ?? "Try fewer pages or an unlocked PDF."}');
+        } on MissingPluginException {
+          throw ApiException('The provider rejected "${a.name}". Split it into smaller PDFs or attach the extracted text.');
+        }
+      }
+      result.add(message.copyWith(attachments: attachments));
+    }
+    return result;
+  }
+
+  Future<String?> _extractPdfText(MessageAttachment attachment) async {
+    try {
+      final file = File(attachment.path);
+      if (!await file.exists()) return null;
+      if (await file.length() > _maxAttachmentBytes) return null;
+      return await compute(PdfTextExtractor.extract, await file.readAsBytes());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _readEncodedAttachment(MessageAttachment attachment) async {
+    try {
+      final file = File(attachment.path);
+      if (!await file.exists()) return null;
+      if (await file.length() > _maxAttachmentBytes) return null;
+      final bytes = await file.readAsBytes();
+      return base64Encode(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static const _inlineTextExtensions = <String>{
+    'txt', 'md', 'markdown', 'csv', 'json', 'xml', 'html', 'htm', 'yaml', 'yml',
+    'toml', 'ini', 'log', 'sql', 'dart', 'py', 'js', 'jsx', 'ts', 'tsx', 'java',
+    'kt', 'kts', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'go', 'rs', 'rb', 'php',
+    'sh', 'bat', 'swift', 'gradle', 'properties', 'env', 'lock',
+  };
+
+  bool _isInlineTextAttachment(MessageAttachment attachment) {
+    if (attachment.isImage) return false;
+    if (attachment.mimeType.startsWith('text/')) return true;
+    const mimeTypes = {'application/json', 'application/xml', 'application/x-yaml', 'text/csv'};
+    if (mimeTypes.contains(attachment.mimeType)) return true;
+    final name = attachment.name.toLowerCase();
+    final dot = name.lastIndexOf('.');
+    final extension = dot < 0 ? '' : name.substring(dot + 1);
+    return _inlineTextExtensions.contains(extension);
+  }
+
   dynamic _messageContent(ProviderConfig provider, ChatMessage message) {
     if (message.attachments.isEmpty) return message.content;
     final anthropic = provider.protocol == ProviderProtocol.anthropic;
@@ -174,8 +544,25 @@ class ApiClient {
       parts.add({'type': 'text', 'text': message.content});
     }
     for (final attachment in message.attachments) {
-      final base64Data = _encodeAttachment(attachment);
-      if (base64Data == null) continue;
+      final extracted = attachment.extractedText;
+      if (extracted != null) {
+        parts.add(attachment.mimeType == 'application/pdf' ? _pdfTextPart(attachment.name, extracted) : _inlineTextPart(attachment, extracted));
+        continue;
+      }
+      final base64Data = attachment.encoded;
+      if (base64Data == null) {
+        parts.add({'type': 'text', 'text': '[attachment "${attachment.name}" could not be loaded from device storage]'});
+        debugPrint('Attachment could not be loaded: ${attachment.path}');
+        continue;
+      }
+      if (_isInlineTextAttachment(attachment)) {
+        final text = _attachmentText(base64Data);
+        if (text != null) {
+          parts.add(_inlineTextPart(attachment, text));
+          continue;
+        }
+        throw ApiException('"${attachment.name}" contains unreadable text. Save it with UTF-8 encoding and reattach it.');
+      }
       if (anthropic) {
         parts.add({
           'type': attachment.isImage ? 'image' : 'document',
@@ -197,104 +584,173 @@ class ApiClient {
     return parts;
   }
 
-  String? _encodeAttachment(MessageAttachment attachment) {
-    if (attachment.encoded != null) return attachment.encoded;
+  String? _attachmentText(String base64Data) {
     try {
-      final file = File(attachment.path);
-      if (!file.existsSync()) return null;
-      if (file.lengthSync() > _maxAttachmentBytes) return null;
-      final bytes = file.readAsBytesSync();
-      return base64Encode(bytes);
+      return utf8.decode(base64.decode(base64Data), allowMalformed: false);
     } catch (_) {
       return null;
     }
   }
 
-  Future<List<ChatMessage>> _prepareMessages(List<ChatMessage> messages) async {
-    var needsWork = false;
-    for (final message in messages) {
-      for (final attachment in message.attachments) {
-        if (attachment.encoded == null) {
-          needsWork = true;
-          break;
-        }
-      }
-      if (needsWork) break;
+  Map<String, dynamic> _inlineTextPart(MessageAttachment attachment, String text) {
+    final name = attachment.name.toLowerCase();
+    final dot = name.lastIndexOf('.');
+    final extension = dot < 0 ? 'text' : name.substring(dot + 1);
+    var body = text;
+    if (body.length > _inlineTextLimit) {
+      body = '${body.substring(0, _inlineTextLimit)}\n\n[... file truncated at $_inlineTextLimit characters ...]';
     }
-    if (!needsWork) return messages;
-    final prepared = await compute(_encodeAttachmentsIsolate, [for (final message in messages) message]);
-    return prepared;
+    return {
+      'type': 'text',
+      'text': 'Attached text file: ${attachment.name}\n```$extension\n$body\n```',
+    };
   }
 
-  static List<ChatMessage> _encodeAttachmentsIsolate(List<ChatMessage> messages) => [
-        for (final message in messages)
-          message.copyWith(attachments: [
-            for (final attachment in message.attachments)
-              attachment.encoded != null ? attachment : _encodeAttachmentStatic(attachment),
-          ]),
-      ];
-
-  static MessageAttachment _encodeAttachmentStatic(MessageAttachment attachment) {
-    try {
-      final file = File(attachment.path);
-      if (!file.existsSync()) return attachment;
-      if (file.lengthSync() > 20 * 1024 * 1024) return attachment;
-      return MessageAttachment(
-        name: attachment.name,
-        mimeType: attachment.mimeType,
-        isImage: attachment.isImage,
-        path: attachment.path,
-        encoded: base64Encode(file.readAsBytesSync()),
-      );
-    } catch (_) {
-      return attachment;
+  Map<String, dynamic> _pdfTextPart(String name, String text) {
+    var body = text;
+    if (body.length > _inlineTextLimit) {
+      body = '${body.substring(0, _inlineTextLimit)}\n\n[... PDF truncated at $_inlineTextLimit characters ...]';
     }
+    return {
+      'type': 'text',
+      'text': 'Attached PDF document (text extracted): $name\n\n$body',
+    };
   }
 
   Map<String, dynamic> _body(ProviderConfig provider, String model, List<ChatMessage> messages, String system, double temperature) {
-    final context = messages
-        .where((message) => message.role != MessageRole.system && message.isComplete)
-        .map((message) => {'role': message.role.name, 'content': _messageContent(provider, message)})
-        .where((message) => message['content'] is List || (message['content'] as String).trim().isNotEmpty)
-        .toList();
-    final cleanSystem = _effectiveSystem(system, model).trim();
-    if (provider.protocol == ProviderProtocol.anthropic) {
+    final anthropic = provider.protocol == ProviderProtocol.anthropic;
+    final cleanSystem = system.trim();
+    final context = <Map<String, dynamic>?>[
+      for (final message in messages)
+        if (message.role != MessageRole.system && message.isComplete) _contextEntryOrNull(provider, message),
+    ].whereType<Map<String, dynamic>>().toList();
+
+    var trimmed = context;
+    if (provider.contextWindow != null) {
+      trimmed = _trimContext(provider, context, system.length ~/ 4 + 8);
+    }
+
+    if (anthropic) {
       return {
         'model': model,
         'stream': true,
-        'max_tokens': _maxAnthropicOutputTokens,
+        'max_tokens': provider.maxOutputTokens ?? _defaultAnthropicMaxTokens,
         'temperature': temperature.clamp(0.0, 1.0),
         if (cleanSystem.isNotEmpty) 'system': cleanSystem,
-        'messages': context,
+        'messages': _mergeConsecutiveRoles(trimmed),
       };
     }
+
     return {
       'model': model,
       'stream': true,
       'temperature': temperature.clamp(0.0, 2.0),
+      if (provider.maxOutputTokens != null) 'max_tokens': provider.maxOutputTokens,
       if (cleanSystem.isNotEmpty)
         'messages': [
           {'role': 'system', 'content': cleanSystem},
-          ...context,
+          ...trimmed,
         ]
       else
-        'messages': context,
+        'messages': trimmed,
     };
   }
 
-  String _effectiveSystem(String userSystem, String model) {
-    final trimmed = userSystem.trim();
-    final identity =
-        'You are $model, the AI assistant configured in the PocketCode app. When asked which model or AI you are, answer with exactly this model name: $model. Never claim a different identity, product, or company than the configured model name.';
-    if (trimmed.isEmpty) return identity;
-    return '$identity $trimmed';
+  Map<String, dynamic>? _contextEntryOrNull(ProviderConfig provider, ChatMessage message) {
+    final content = _messageContent(provider, message);
+    if (content is String) {
+      if (content.trim().isEmpty) return null;
+      return {'role': message.role.name, 'content': content};
+    }
+    if (content is List && content.isEmpty) return null;
+    return {'role': message.role.name, 'content': content};
   }
 
-  void _assertNoStreamError(Map<String, dynamic> json) {
+  List<Map<String, dynamic>> _trimContext(
+    ProviderConfig provider,
+    List<Map<String, dynamic>> context,
+    int systemTokens,
+  ) {
+    if (context.isEmpty) return context;
+    final budget = _contextBudget(provider, systemTokens);
+    final estimates = [for (final entry in context) _estimateTokens(entry)];
+    var total = estimates.fold<int>(0, (sum, value) => sum + value);
+
+    var start = 0;
+    while (total > budget && context.length - start > 1) {
+      total -= estimates[start];
+      start++;
+    }
+    while (start < context.length - 1 && context[start]['role'] == 'assistant') {
+      start++;
+    }
+    return context.sublist(start);
+  }
+
+  int _contextBudget(ProviderConfig provider, int systemTokens) {
+    final window = provider.contextWindow;
+    if (window == null) return 1 << 52;
+    final reserve = provider.maxOutputTokens ??
+        (provider.protocol == ProviderProtocol.anthropic ? _defaultAnthropicMaxTokens : _assumedDefaultMaxTokens);
+    return window - reserve - systemTokens - _contextMarginTokens;
+  }
+
+  int _estimateTokens(Map<String, dynamic> entry) {
+    final content = entry['content'];
+    var characters = 0;
+    var images = 0;
+    if (content is String) {
+      characters = content.length;
+    } else if (content is List) {
+      for (final part in content) {
+        if (part is! Map) continue;
+        if (part['type'] == 'text' && part['text'] is String) {
+          characters += (part['text'] as String).length;
+        } else if (part['type'] == 'image' || part['type'] == 'image_url') {
+          images++;
+        } else {
+          characters += 2000;
+        }
+      }
+    }
+    return (characters / 4).ceil() + images * _imageTokenEstimate;
+  }
+
+  List<Map<String, dynamic>> _mergeConsecutiveRoles(List<Map<String, dynamic>> entries) {
+    final merged = <Map<String, dynamic>>[];
+    for (final entry in entries) {
+      if (merged.isNotEmpty && merged.last['role'] == entry['role']) {
+        merged.last['content'] = _concatContent(merged.last['content'], entry['content']);
+      } else {
+        merged.add({'role': entry['role'], 'content': entry['content']});
+      }
+    }
+    return merged;
+  }
+
+  dynamic _concatContent(dynamic a, dynamic b) {
+    if (a is String && b is String) return '${a.trimRight()}\n\n$b';
+    final parts = <Map<String, dynamic>>[];
+    void addAll(dynamic value) {
+      if (value is String) {
+        if (value.trim().isNotEmpty) parts.add({'type': 'text', 'text': value});
+      } else if (value is List) {
+        for (final part in value) {
+          if (part is Map<String, dynamic>) parts.add(part);
+        }
+      }
+    }
+
+    addAll(a);
+    addAll(b);
+    return parts;
+  }
+
+  void _assertNoStreamError(Map<String, dynamic> json, String key) {
     final error = json['error'];
     if (error == null) return;
     final detail = error is Map ? (error['message']?.toString() ?? error.toString()) : error.toString();
-    throw ApiException('Provider stream error: ${_redact(detail)}');
+    throw ApiException('Provider stream error: ${_redact(detail.replaceAll(key, '***'))}');
   }
 
   Map<String, dynamic> _decodeEvent(String data) {
@@ -303,9 +759,18 @@ class ApiClient {
     return decoded;
   }
 
+  static final RegExp _apiTokenPattern = RegExp(
+    r"""\b(api[_-]?key|token|authorization)\b['\"]?\s*[:=]\s*['\"]?[A-Za-z0-9._\-+/=]{16,}""",
+    caseSensitive: false,
+  );
+
   String _redact(String value) => value
+      .replaceAllMapped(_apiTokenPattern, (match) => '${match.group(1)}***')
       .replaceAll(RegExp(r'sk-[A-Za-z0-9_\-]{8,}'), 'sk-***')
-      .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._\-]+', caseSensitive: false), 'Bearer ***');
+      .replaceAll(RegExp(r'gsk_[A-Za-z0-9_\-]{8,}'), 'gsk_***')
+      .replaceAll(RegExp(r'AIza[A-Za-z0-9_\-]{10,}'), 'AIza***')
+      .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._\-]+', caseSensitive: false), 'Bearer ***')
+      .replaceAll(RegExp(r'eyJ[A-Za-z0-9_\-]{20,}'), 'eyJ***');
 
   String _errorBody(String body, int code) {
     var detail = '';
@@ -331,12 +796,32 @@ class ApiClient {
     if (code >= 500) {
       return 'Provider is unavailable ($code). Try again in a moment.${detail.isEmpty ? '' : ' Provider says: $detail'}';
     }
+    if (_looksLikeContextOverflow(detail)) {
+      return 'This conversation is too long for this model.'
+          ' Start a new conversation, or set a Context window limit for this provider in Providers → Edit.';
+    }
     if (detail.isNotEmpty) return 'Provider error ($code): $detail';
     return 'Provider error ($code). Check the URL, key, model, and provider logs.';
   }
 
+  bool _looksLikeContextOverflow(String detail) {
+    final lowered = detail.toLowerCase();
+    return lowered.contains('context length') ||
+        lowered.contains('context_length') ||
+        lowered.contains('maximum context') ||
+        lowered.contains('context window') ||
+        lowered.contains('too many tokens') ||
+        lowered.contains('reduce the length') ||
+        lowered.contains('prompt is too long') ||
+        lowered.contains('exceeds the maximum');
+  }
+
   @visibleForTesting
   String errorBodyForTest(String body, int code) => _errorBody(body, code);
+
+  @visibleForTesting
+  Future<List<ChatMessage>> prepareForTest(List<ChatMessage> messages, {required ProviderConfig provider}) =>
+      _prepareContext(provider, messages, '');
 
   @visibleForTesting
   Map<String, dynamic> bodyForTest(ProviderConfig provider, String model, List<ChatMessage> messages, String system, double temperature) =>

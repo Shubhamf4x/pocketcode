@@ -25,6 +25,7 @@ class EndpointUtils {
     if (uri.host.isEmpty || (uri.scheme != 'https' && uri.scheme != 'http')) {
       throw const EndpointException('Base URL must use https:// (or explicitly enabled http://).');
     }
+    if (uri.userInfo.isNotEmpty) throw const EndpointException('Enter credentials in the API key field, outside the base URL.');
     if (uri.scheme == 'http' && !allowInsecureHttp) {
       throw const EndpointException('HTTP is disabled. Enable “Allow insecure HTTP” for a local development endpoint.');
     }
@@ -42,7 +43,6 @@ class EndpointUtils {
     }
     return Uri(
       scheme: uri.scheme,
-      userInfo: uri.userInfo,
       host: uri.host,
       port: uri.hasPort ? uri.port : null,
       path: path.isEmpty ? '' : path,

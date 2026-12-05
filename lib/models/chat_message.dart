@@ -3,13 +3,14 @@ enum MessageRole { system, user, assistant }
 enum MessageStatus { complete, streaming, canceled, error }
 
 class MessageAttachment {
-  const MessageAttachment({required this.name, required this.mimeType, required this.isImage, required this.path, this.encoded});
+  const MessageAttachment({required this.name, required this.mimeType, required this.isImage, required this.path, this.encoded, this.extractedText});
 
   final String name;
   final String mimeType;
   final bool isImage;
   final String path;
   final String? encoded;
+  final String? extractedText;
 
   Map<String, dynamic> toJson() => {'name': name, 'mimeType': mimeType, 'isImage': isImage, 'path': path};
 
@@ -30,6 +31,9 @@ class ChatMessage {
     this.status = MessageStatus.complete,
     this.error,
     this.attachments = const <MessageAttachment>[],
+    this.promptTokens,
+    this.completionTokens,
+    this.finishReason,
   });
 
   final String id;
@@ -40,6 +44,11 @@ class ChatMessage {
   final String? error;
   final List<MessageAttachment> attachments;
 
+  final int? promptTokens;
+  final int? completionTokens;
+
+  final String? finishReason;
+
   bool get isComplete => status == MessageStatus.complete;
 
   ChatMessage copyWith({
@@ -48,6 +57,10 @@ class ChatMessage {
     String? error,
     bool clearError = false,
     List<MessageAttachment>? attachments,
+    int? promptTokens,
+    int? completionTokens,
+    String? finishReason,
+    bool clearFinishReason = false,
   }) =>
       ChatMessage(
         id: id,
@@ -57,6 +70,9 @@ class ChatMessage {
         status: status ?? this.status,
         error: clearError ? null : (error ?? this.error),
         attachments: attachments ?? this.attachments,
+        promptTokens: promptTokens ?? this.promptTokens,
+        completionTokens: completionTokens ?? this.completionTokens,
+        finishReason: clearFinishReason ? null : (finishReason ?? this.finishReason),
       );
 
   Map<String, dynamic> toJson() => {
@@ -67,6 +83,9 @@ class ChatMessage {
         'status': status.name,
         if (error != null) 'error': error,
         if (attachments.isNotEmpty) 'attachments': [for (final attachment in attachments) attachment.toJson()],
+        if (promptTokens != null) 'promptTokens': promptTokens,
+        if (completionTokens != null) 'completionTokens': completionTokens,
+        if (finishReason != null) 'finishReason': finishReason,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -87,5 +106,8 @@ class ChatMessage {
             .map(MessageAttachment.fromJson)
             .where((attachment) => attachment.path.isNotEmpty)
             .toList(),
+        promptTokens: (json['promptTokens'] as num?)?.toInt(),
+        completionTokens: (json['completionTokens'] as num?)?.toInt(),
+        finishReason: json['finishReason'] as String?,
       );
 }

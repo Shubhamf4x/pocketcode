@@ -2,10 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../models/provider_config.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
 import '../utils/endpoint_utils.dart';
-
-const _muted = Color(0xff9aa0a6);
-const _onSurface = Color(0xffe8eaed);
 
 class ProviderScreen extends StatelessWidget {
   const ProviderScreen({required this.controller, super.key});
@@ -20,16 +18,16 @@ class ProviderScreen extends StatelessWidget {
           builder: (context, _) => ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              const Card(
+              Card(
                 child: Padding(
                   padding: EdgeInsets.all(14),
                   child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Icon(Icons.lock_outline, color: _onSurface),
+                    Icon(Icons.lock_outline, size: 20, color: AppPalette.of(context).onSurface),
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'API keys are kept in secure device storage. Conversations and provider settings are stored locally in app preferences.',
-                        style: TextStyle(fontSize: 13, color: _muted),
+                        'API keys are kept in secure device storage. Conversations and provider settings are stored locally on this device.',
+                        style: TextStyle(fontSize: 13, color: AppPalette.of(context).muted, height: 1.45),
                       ),
                     ),
                   ]),
@@ -37,11 +35,11 @@ class ProviderScreen extends StatelessWidget {
               ),
               const SizedBox(height: 14),
               if (controller.providers.isEmpty)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.all(24),
                   child: Center(
                     child: Text('No providers yet. Add an API-compatible endpoint to begin.',
-                        textAlign: TextAlign.center, style: TextStyle(color: _muted)),
+                        textAlign: TextAlign.center, style: TextStyle(color: AppPalette.of(context).muted)),
                   ),
                 ),
               for (final provider in controller.providers)
@@ -49,7 +47,7 @@ class ProviderScreen extends StatelessWidget {
               const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: controller.sending ? null : () => _edit(context),
-                icon: const Icon(Icons.add),
+                icon: const Icon(Icons.add, size: 20),
                 label: const Text('Add provider'),
               ),
             ],
@@ -76,16 +74,23 @@ class _ProviderCard extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 10),
         child: ListTile(
           isThreeLine: true,
-          leading: Icon(provider.protocol == ProviderProtocol.anthropic ? Icons.auto_awesome : Icons.hub_outlined),
-          title: Text(provider.name),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppMetrics.cardRadius)),
+          leading: Icon(
+            provider.protocol == ProviderProtocol.anthropic ? Icons.auto_awesome : Icons.hub_outlined,
+            color: AppPalette.of(context).onSurface,
+          ),
+          title: Text(provider.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
           subtitle: Text(
-            '${provider.protocol == ProviderProtocol.anthropic ? 'Anthropic native' : 'OpenAI-compatible'} · ${provider.models.length} saved model(s)\n${provider.baseUrl}',
+            '${provider.protocol == ProviderProtocol.anthropic ? 'Anthropic native' : 'OpenAI-compatible'}'
+            '${provider.contextWindow != null ? ' · window ${_compact(provider.contextWindow!)}' : ''}'
+            ' · ${provider.models.length} saved model(s)\n${provider.baseUrl}',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: _muted, fontSize: 12),
+            style: TextStyle(color: AppPalette.of(context).muted, fontSize: 12),
           ),
           trailing: PopupMenuButton<String>(
             enabled: !controller.sending,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             onSelected: (action) {
               switch (action) {
                 case 'edit':
@@ -104,6 +109,12 @@ class _ProviderCard extends StatelessWidget {
           ),
         ),
       );
+
+  String _compact(int value) {
+    if (value >= 1000000) return '${(value / 1000000).toStringAsFixed(1)}M';
+    if (value >= 1000) return '${(value / 1000).toStringAsFixed(0)}k';
+    return '$value';
+  }
 
   Future<void> _edit(BuildContext context) => showModalBottomSheet<void>(
         context: context,
@@ -158,9 +169,17 @@ class _ProviderFormState extends State<_ProviderForm> {
   late final _url = TextEditingController(text: widget.provider?.baseUrl ?? '');
   late final _key = TextEditingController();
   late final _models = TextEditingController(text: widget.provider?.models.join(', ') ?? '');
+  late final _maxTokens = TextEditingController(
+    text: widget.provider?.maxOutputTokens?.toString() ?? '',
+  );
+  late final _contextWindow = TextEditingController(
+    text: widget.provider?.contextWindow?.toString() ?? '',
+  );
   late ProviderProtocol _protocol = widget.provider?.protocol ?? ProviderProtocol.openAiCompatible;
   late bool _insecure = widget.provider?.allowInsecureHttp ?? false;
   bool _saving = false;
+
+  bool _showAdvanced = false;
 
   @override
   void dispose() {
@@ -168,6 +187,8 @@ class _ProviderFormState extends State<_ProviderForm> {
     _url.dispose();
     _key.dispose();
     _models.dispose();
+    _maxTokens.dispose();
+    _contextWindow.dispose();
     super.dispose();
   }
 
@@ -180,7 +201,8 @@ class _ProviderFormState extends State<_ProviderForm> {
             shrinkWrap: true,
             children: [
               const SizedBox(height: 6),
-              Text(widget.provider == null ? 'Add provider' : 'Edit provider', style: Theme.of(context).textTheme.headlineSmall),
+              Text(widget.provider == null ? 'Add provider' : 'Edit provider',
+                  style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 18),
               TextFormField(
                 controller: _name,
@@ -234,11 +256,41 @@ class _ProviderFormState extends State<_ProviderForm> {
                 contentPadding: EdgeInsets.zero,
                 value: _insecure,
                 onChanged: _saving ? null : (value) => setState(() => _insecure = value),
-                title: const Text('Allow insecure HTTP'),
-                subtitle: const Text('Only use for trusted local development endpoints.', style: TextStyle(color: _muted, fontSize: 12)),
-                secondary: const Icon(Icons.warning_amber_rounded, color: Color(0xffe0a33a)),
+                title: const Text('Allow insecure HTTP', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                subtitle: Text('Only use for trusted local development endpoints.',
+                    style: TextStyle(color: AppPalette.of(context).muted, fontSize: 12)),
+                secondary: Icon(Icons.warning_amber_rounded, color: AppPalette.of(context).warning),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
+              TextButton.icon(
+                onPressed: () => setState(() => _showAdvanced = !_showAdvanced),
+                icon: Icon(_showAdvanced ? Icons.expand_less : Icons.expand_more, size: 18),
+                label: const Text('Advanced limits'),
+              ),
+              if (_showAdvanced) ...[
+                TextFormField(
+                  controller: _maxTokens,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Max output tokens',
+                    helperText: 'Optional. Caps the generated reply (Anthropic defaults to 8192).',
+                  ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: _validatePositiveInt,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _contextWindow,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Context window (tokens)',
+                    helperText: 'Optional. Trims old history to fit. Set this if long chats hit the model limit.',
+                  ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: _validatePositiveInt,
+                ),
+              ],
+              const SizedBox(height: 16),
               FilledButton(
                 onPressed: _saving ? null : _save,
                 child: Text(_saving ? 'Saving…' : 'Save provider'),
@@ -260,6 +312,14 @@ class _ProviderFormState extends State<_ProviderForm> {
     }
   }
 
+  String? _validatePositiveInt(String? value) {
+    final text = value?.trim() ?? '';
+    if (text.isEmpty) return null;
+    final parsed = int.tryParse(text);
+    if (parsed == null || parsed <= 0) return 'Enter a positive number';
+    return null;
+  }
+
   Future<void> _save() async {
     final form = _form.currentState;
     if (form == null || !form.validate()) return;
@@ -273,6 +333,8 @@ class _ProviderFormState extends State<_ProviderForm> {
           .where((model) => model.isNotEmpty)
           .toSet()
           .toList();
+      final maxTokens = int.tryParse(_maxTokens.text.trim());
+      final window = int.tryParse(_contextWindow.text.trim());
       await widget.controller.addOrEditProvider(
         existing: widget.provider,
         name: _name.text,
@@ -281,8 +343,10 @@ class _ProviderFormState extends State<_ProviderForm> {
         protocol: _protocol,
         models: models,
         allowInsecureHttp: _insecure,
+        maxOutputTokens: maxTokens,
+        contextWindow: window,
       );
-      if (navigator.canPop()) navigator.pop();
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) navigator.pop();
     } catch (error) {
       messenger.showSnackBar(SnackBar(content: Text(error.toString())));
       if (mounted) setState(() => _saving = false);

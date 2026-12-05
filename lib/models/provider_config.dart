@@ -1,5 +1,7 @@
 enum ProviderProtocol { openAiCompatible, anthropic }
 
+const Object _unset = Object();
+
 class ProviderConfig {
   const ProviderConfig({
     required this.id,
@@ -9,6 +11,8 @@ class ProviderConfig {
     required this.models,
     this.allowInsecureHttp = false,
     this.activeModel,
+    this.maxOutputTokens,
+    this.contextWindow,
   });
 
   final String id;
@@ -19,6 +23,10 @@ class ProviderConfig {
   final bool allowInsecureHttp;
   final String? activeModel;
 
+  final int? maxOutputTokens;
+
+  final int? contextWindow;
+
   ProviderConfig copyWith({
     String? name,
     String? baseUrl,
@@ -27,7 +35,10 @@ class ProviderConfig {
     bool? allowInsecureHttp,
     String? activeModel,
     bool clearActiveModel = false,
-  }) => ProviderConfig(
+    Object? maxOutputTokens = _unset,
+    Object? contextWindow = _unset,
+  }) =>
+      ProviderConfig(
         id: id,
         name: name ?? this.name,
         baseUrl: baseUrl ?? this.baseUrl,
@@ -35,6 +46,8 @@ class ProviderConfig {
         models: models ?? this.models,
         allowInsecureHttp: allowInsecureHttp ?? this.allowInsecureHttp,
         activeModel: clearActiveModel ? null : (activeModel ?? this.activeModel),
+        maxOutputTokens: identical(maxOutputTokens, _unset) ? this.maxOutputTokens : maxOutputTokens as int?,
+        contextWindow: identical(contextWindow, _unset) ? this.contextWindow : contextWindow as int?,
       );
 
   Map<String, dynamic> toJson() => {
@@ -45,6 +58,8 @@ class ProviderConfig {
         'models': models,
         'allowInsecureHttp': allowInsecureHttp,
         if (activeModel != null) 'activeModel': activeModel,
+        if (maxOutputTokens != null) 'maxOutputTokens': maxOutputTokens,
+        if (contextWindow != null) 'contextWindow': contextWindow,
       };
 
   factory ProviderConfig.fromJson(Map<String, dynamic> json) => ProviderConfig(
@@ -58,5 +73,7 @@ class ProviderConfig {
         models: (json['models'] as List<dynamic>? ?? const []).whereType<String>().toList(),
         allowInsecureHttp: json['allowInsecureHttp'] as bool? ?? false,
         activeModel: json['activeModel'] as String?,
+        maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt(),
+        contextWindow: (json['contextWindow'] as num?)?.toInt(),
       );
 }

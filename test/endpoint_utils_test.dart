@@ -14,6 +14,10 @@ void main() {
     expect(EndpointUtils.chatEndpoint(provider).toString(), 'https://example.test/api/chat/completions');
   });
 
+  test('rejects credentials embedded in the base URL', () {
+    expect(() => EndpointUtils.parseBase('https://user:password@example.test', allowInsecureHttp: false), throwsA(isA<EndpointException>()));
+  });
+
   test('requires explicit opt-in for insecure HTTP', () {
     expect(() => EndpointUtils.parseBase('http://127.0.0.1:8080', allowInsecureHttp: false), throwsA(isA<EndpointException>()));
     expect(EndpointUtils.parseBase('http://127.0.0.1:8080', allowInsecureHttp: true).host, '127.0.0.1');

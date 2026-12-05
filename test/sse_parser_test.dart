@@ -17,6 +17,14 @@ void main() {
     expect(events.last.data, '[DONE]');
   });
 
+  test('drops an oversized event through its blank line across CRLF chunks', () async {
+    final input = utf8.encode('data: éééééé\r\ndata: x\r\n\r\ndata: ok\r\n\r\n');
+    final events = await SseEventAccumulator.fromBytes(
+      Stream.fromIterable(input.map((byte) => [byte])), maxEventBytes: 14,
+    ).toList();
+    expect(events.map((event) => event.data), ['ok']);
+  });
+
   test('flushes an event without a trailing blank line', () async {
     final events = await SseEventAccumulator.fromBytes(Stream.value(utf8.encode('data: hello'))).toList();
     expect(events.single.data, 'hello');

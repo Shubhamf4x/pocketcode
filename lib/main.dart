@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'app.dart';
+import 'theme/app_theme.dart';
 
 void main() {
   runZonedGuarded(() {
@@ -33,14 +34,14 @@ class _SafeErrorWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const ColoredBox(
-        color: Color(0xff0d0f10),
+        color: AppColors.background,
         child: Center(
           child: Padding(
             padding: EdgeInsets.all(20),
             child: Text(
               'Something went wrong rendering this view.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Color(0xffb9bdc1), fontSize: 13, decoration: TextDecoration.none),
+              style: TextStyle(color: AppColors.muted, fontSize: 14, decoration: TextDecoration.none),
             ),
           ),
         ),
