@@ -1,6 +1,8 @@
 # PocketCode
 
-PocketCode lets you chat with OpenAI- and Anthropic-compatible models on Android. Connect your provider, switch between models, and keep your conversation history on your device.
+An open-source AI coding assistant for Android. Bring your own model.
+
+Connect an OpenAI- or Anthropic-compatible provider to write, explain, and debug code from your phone.
 
 ## Install
 
