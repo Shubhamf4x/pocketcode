@@ -10,7 +10,14 @@ import '../services/storage_service.dart';
 import '../utils/endpoint_utils.dart';
 
 class AppController extends ChangeNotifier {
-  AppController(this.storage, {ApiClient? apiClient}) : api = apiClient ?? ApiClient();
+  AppController(this.storage, {ApiClient? apiClient})
+      : api = apiClient ?? ApiClient(readAttachment: (path) => storage.files.attachment(path)) {
+    api.onExtra = () {
+      followingUp = true;
+      _notify();
+    };
+  }
+  bool followingUp = false;
 
   static const _streamFlushInterval = Duration(milliseconds: 60);
   static const _dirtyFlushInterval = Duration(milliseconds: 1500);
@@ -82,7 +89,8 @@ class AppController extends ChangeNotifier {
       if (activeProviderId == null || !providers.any((provider) => provider.id == activeProviderId)) {
         activeProviderId = providers.isEmpty ? null : providers.first.id;
       }
-      if (activeConversationId == null || !conversations.any((conversation) => conversation.id == activeConversationId)) {
+      if (activeConversationId == null ||
+          !conversations.any((conversation) => conversation.id == activeConversationId)) {
         activeConversationId = conversations.isEmpty ? null : conversations.first.id;
       }
       if (activeConversationId != null) await _hydrate(activeConversationId!);
@@ -92,7 +100,7 @@ class AppController extends ChangeNotifier {
         if (provider != null && provider.models.contains(provider.activeModel)) activeModel = provider.activeModel;
       }
     } catch (error) {
-      errorMessage = 'Could not load saved data: $error';
+      errorMessage = 'Could not load saved data.';
       providers = <ProviderConfig>[];
       conversations = <Conversation>[];
     } finally {
@@ -123,7 +131,7 @@ class AppController extends ChangeNotifier {
     try {
       await updateProvider(provider.copyWith(activeModel: model));
     } catch (error) {
-      storageError = 'Could not save model selection: $error';
+      storageError = 'Could not save model selection.';
       _notify();
       return;
     }
@@ -148,7 +156,10 @@ class AppController extends ChangeNotifier {
       if (chat.messages.any((item) => item.status == MessageStatus.streaming)) {
         chat = chat.copyWith(messages: [
           for (final message in chat.messages)
-            if (message.status == MessageStatus.streaming) message.copyWith(status: MessageStatus.canceled) else message,
+            if (message.status == MessageStatus.streaming)
+              message.copyWith(status: MessageStatus.canceled)
+            else
+              message,
         ]);
         _dirtyConversationIds.add(id);
       }
@@ -156,7 +167,7 @@ class AppController extends ChangeNotifier {
       await _persistDirtyConversations();
       return true;
     } catch (error) {
-      storageError = 'Could not open conversation: $error';
+      storageError = 'Could not open conversation.';
       _notify();
       return false;
     }
@@ -196,8 +207,16 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateConversationSettings({required String systemPrompt, required double temperature}) async {
     final conversation = activeConversation;
-    if (sending || conversation == null || _unloaded.containsKey(conversation.id) || _deleting.contains(conversation.id)) return;
+    if (sending ||
+        conversation == null ||
+        _unloaded.containsKey(conversation.id) ||
+        _deleting.contains(conversation.id)) {
+      return;
+    }
     _replaceConversation(conversation.copyWith(
+      destination: conversation.messages.isEmpty && activeProvider != null
+          ? _destination(activeProvider!)
+          : conversation.destination,
       systemPrompt: systemPrompt,
       temperature: temperature.clamp(0.0, 2.0),
     ));
@@ -223,7 +242,7 @@ class AppController extends ChangeNotifier {
       }
       await _cleanAttachments(paths);
     } catch (error) {
-      storageError = 'Could not finish deleting the conversation: $error';
+      storageError = 'Could not finish deleting the conversation.';
     } finally {
       _deleting.remove(id);
       _notify();
@@ -236,7 +255,8 @@ class AppController extends ChangeNotifier {
     if (trimmed.isEmpty || _deleting.contains(id) || !await _hydrate(id) || _deleting.contains(id)) return;
     final conversation = conversations.where((item) => item.id == id).firstOrNull;
     if (conversation == null) return;
-    _replaceConversation(conversation.copyWith(updatedAt: DateTime.now(), title: trimmed.length > 80 ? trimmed.substring(0, 80) : trimmed));
+    _replaceConversation(conversation.copyWith(
+        updatedAt: DateTime.now(), title: trimmed.length > 80 ? trimmed.substring(0, 80) : trimmed));
     await _persistDirtyConversations();
     _notify();
   }
@@ -253,7 +273,9 @@ class AppController extends ChangeNotifier {
     int? contextWindow,
   }) async {
     final id = existing?.id ?? _id();
+    final replaceKey = apiKey.trim().isNotEmpty || existing == null;
     final provider = ProviderConfig(
+      slot: replaceKey ? '$id.${_id()}' : existing.credential,
       id: id,
       name: name.trim(),
       baseUrl: baseUrl.trim(),
@@ -264,7 +286,7 @@ class AppController extends ChangeNotifier {
       maxOutputTokens: maxOutputTokens,
       contextWindow: contextWindow,
     );
-    final endpoint = EndpointUtils.parseBase(provider.baseUrl, allowInsecureHttp: allowInsecureHttp);
+    final endpoint = EndpointUtils.validate(provider.baseUrl, allowInsecureHttp: allowInsecureHttp);
     if (existing != null && apiKey.trim().isEmpty) {
       final previous = EndpointUtils.parseBase(existing.baseUrl, allowInsecureHttp: existing.allowInsecureHttp);
       if (previous.origin != endpoint.origin) {
@@ -272,7 +294,7 @@ class AppController extends ChangeNotifier {
       }
     }
     if (apiKey.trim().isNotEmpty || existing == null) {
-      await storage.writeApiKey(id, apiKey, origin: endpoint.origin);
+      await storage.writeApiKey(provider.credential, apiKey, origin: endpoint.origin);
     }
     final index = providers.indexWhere((item) => item.id == id);
     final updated = [...providers];
@@ -283,6 +305,7 @@ class AppController extends ChangeNotifier {
     }
     await storage.saveProviders(updated);
     providers = updated;
+    if (replaceKey && existing != null) await _guard(() => storage.deleteApiKey(existing.credential));
     if (activeProviderId == null || activeProviderId == id) {
       await selectProvider(id);
     }
@@ -300,16 +323,17 @@ class AppController extends ChangeNotifier {
 
   Future<void> deleteProvider(String id) async {
     if (sending) return;
+    final oldSlot = providers.where((p) => p.id == id).firstOrNull?.credential ?? id;
     final remaining = providers.where((provider) => provider.id != id).toList();
     try {
       await storage.saveProviders(remaining);
     } catch (error) {
-      storageError = 'Could not delete provider: $error';
+      storageError = 'Could not delete provider.';
       _notify();
       return;
     }
     providers = remaining;
-    await _guard(() => storage.deleteApiKey(id));
+    await _guard(() => storage.deleteApiKey(oldSlot));
     if (activeProviderId == id) {
       activeProviderId = providers.isEmpty ? null : providers.first.id;
       final provider = activeProvider;
@@ -320,7 +344,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<List<String>> discoverModels(ProviderConfig provider) async {
-    final key = await storage.readApiKey(provider.id, origin: EndpointUtils.parseBase(provider.baseUrl, allowInsecureHttp: provider.allowInsecureHttp).origin) ?? '';
+    final key = await storage.readApiKey(provider.id,
+            origin: EndpointUtils.parseBase(provider.baseUrl, allowInsecureHttp: provider.allowInsecureHttp).origin) ??
+        '';
     final found = await api.discoverModels(provider, apiKey: key);
     final current = providers.where((item) => item.id == provider.id).firstOrNull;
     if (current == null || current.baseUrl != provider.baseUrl || current.protocol != provider.protocol) {
@@ -329,6 +355,31 @@ class AppController extends ChangeNotifier {
     final updated = current.copyWith(models: {...current.models, ...found}.toList()..sort());
     await updateProvider(updated);
     return updated.models;
+  }
+
+  Future<bool> Function(ProviderConfig, bool)? confirmHistory;
+  String _destination(ProviderConfig p) => '${p.id}|${p.protocol.name}|${p.baseUrl}';
+  bool needsConsent(Conversation? chat, ProviderConfig p) =>
+      chat != null && (chat.messages.isNotEmpty || chat.systemPrompt.isNotEmpty) && chat.destination != _destination(p);
+  Future<bool> approveHistory() async {
+    final p = activeProvider;
+    final chat = activeConversation;
+    if (p == null || chat == null || sending) return false;
+    if (!needsConsent(chat, p)) return true;
+    if (await confirmHistory?.call(p, chat.messages.any((m) => m.attachments.isNotEmpty)) != true ||
+        sending ||
+        activeConversation != chat ||
+        activeProvider != p ||
+        _disposed) {
+      return false;
+    }
+    _replaceConversation(chat.copyWith(destination: _destination(p)));
+    return true;
+  }
+
+  Future<void> flush() {
+    _flushPendingText();
+    return _flushDirtyConversations();
   }
 
   Future<void> sendMessage(String text, {List<MessageAttachment> attachments = const <MessageAttachment>[]}) async {
@@ -342,6 +393,7 @@ class AppController extends ChangeNotifier {
       _notify();
       return;
     }
+    if (needsConsent(activeConversation, provider) && !await approveHistory()) return;
     sending = true;
     _cancelRequested = false;
     if (activeConversation == null) await _createConversation();
@@ -369,6 +421,7 @@ class AppController extends ChangeNotifier {
     );
     _assistantId = assistant.id;
     _replaceConversation(conversation.copyWith(
+      destination: _destination(provider),
       title: conversation.messages.isEmpty ? _title(trimmed, attachments) : conversation.title,
       updatedAt: DateTime.now(),
       messages: [...conversation.messages, user, assistant],
@@ -391,7 +444,8 @@ class AppController extends ChangeNotifier {
       _notify();
       return;
     }
-    _replaceConversation(conversation.copyWith(messages: conversation.messages.sublist(0, cutoff + 1)));
+    if (needsConsent(conversation, activeProvider!) && !await approveHistory()) return;
+    _replaceConversation(activeConversation!.copyWith(messages: conversation.messages.sublist(0, cutoff + 1)));
     await _beginAssistantReply();
   }
 
@@ -414,6 +468,7 @@ class AppController extends ChangeNotifier {
       return false;
     }
 
+    if (needsConsent(conversation, provider) && !await approveHistory()) return false;
     _discardedPaths.putIfAbsent(conversation.id, () => {}).addAll(_attachmentPaths(conversation));
     final kept = conversation.messages.sublist(0, index);
     final editedUser = ChatMessage(
@@ -436,6 +491,7 @@ class AppController extends ChangeNotifier {
     errorMessage = null;
     _replaceConversation(conversation.copyWith(
       updatedAt: DateTime.now(),
+      destination: _destination(provider),
       messages: [...kept, editedUser, assistant],
     ));
     await _persistDirtyConversations();
@@ -460,7 +516,8 @@ class AppController extends ChangeNotifier {
       status: MessageStatus.streaming,
     );
     _assistantId = assistant.id;
-    _replaceConversation(conversation.copyWith(updatedAt: DateTime.now(), messages: [...conversation.messages, assistant]));
+    _replaceConversation(
+        conversation.copyWith(updatedAt: DateTime.now(), messages: [...conversation.messages, assistant]));
     _notify();
     await (_generation = _runStream(provider, model));
   }
@@ -478,10 +535,13 @@ class AppController extends ChangeNotifier {
           await _persistDirtyConversations();
           break;
         }
+        followingUp = true;
+        _notify();
         await Future<void>.delayed(_retryDelays[attempt - 1]);
         if (_cancelRequested || _disposed) break;
       }
     } finally {
+      followingUp = false;
       _flushTimer?.cancel();
       _flushTimer = null;
       _pendingText.clear();
@@ -516,12 +576,16 @@ class AppController extends ChangeNotifier {
       }
       _flushPendingText();
       failure = error;
-      _lastStreamFailure = error.toString();
+      _lastStreamFailure =
+          error is ApiException ? error.message : 'Request interrupted. Check your settings and retry.';
       if (!done.isCompleted) done.complete();
     }
 
     try {
-      final key = await storage.readApiKey(provider.id, origin: EndpointUtils.parseBase(provider.baseUrl, allowInsecureHttp: provider.allowInsecureHttp).origin) ?? '';
+      final key = await storage.readApiKey(provider.id,
+              origin:
+                  EndpointUtils.parseBase(provider.baseUrl, allowInsecureHttp: provider.allowInsecureHttp).origin) ??
+          '';
       if (_cancelRequested || _disposed) return false;
       final conversation = activeConversation;
       if (conversation == null) return false;
@@ -542,14 +606,6 @@ class AppController extends ChangeNotifier {
             _pendingText.write(delta.text);
             _flushTimer ??= Timer(_streamFlushInterval, _flushPendingText);
           }
-          if (delta.done) {
-            _flushPendingText();
-            markFinalized((message) => message.copyWith(
-                  status: MessageStatus.complete,
-                  clearError: true,
-                  finishReason: delta.finishReason ?? message.finishReason,
-                ));
-          }
         },
         onError: handleFailure,
         onDone: () {
@@ -566,21 +622,22 @@ class AppController extends ChangeNotifier {
       if (_cancelRequested || _disposed) return false;
       _flushPendingText();
       failure = error;
-      _lastStreamFailure = error.toString();
+      _lastStreamFailure =
+          error is ApiException ? error.message : 'Request interrupted. Check your settings and retry.';
     }
 
     if (failure == null) return false;
     final streamError = failure;
-    final retriable = streamError is ApiException && streamError.retriable && !hasText;
+    final retriable = api.allowExtra && streamError is ApiException && streamError.retriable && !hasText;
     if (retriable) {
       return true;
     }
     if (!_cancelRequested && !_disposed) {
       markFinalized((message) => message.copyWith(
             status: MessageStatus.error,
-            error: failure.toString(),
+            error: _lastStreamFailure ?? 'Request interrupted.',
           ));
-      errorMessage = failure.toString();
+      errorMessage = _lastStreamFailure ?? 'Request interrupted.';
       await _persistDirtyConversations();
     }
     return false;
@@ -588,11 +645,13 @@ class AppController extends ChangeNotifier {
 
   void _mergeUsage(ChatDelta delta) {
     if (delta.inputTokens == null && delta.outputTokens == null && delta.finishReason == null) return;
-    _updateAssistantById(_assistantId, (message) => message.copyWith(
-          promptTokens: delta.inputTokens,
-          completionTokens: delta.outputTokens,
-          finishReason: delta.finishReason,
-        ));
+    _updateAssistantById(
+        _assistantId,
+        (message) => message.copyWith(
+              promptTokens: delta.inputTokens,
+              completionTokens: delta.outputTokens,
+              finishReason: delta.finishReason,
+            ));
   }
 
   void _flushPendingText() {
@@ -616,6 +675,7 @@ class AppController extends ChangeNotifier {
   Future<void> cancelGeneration() async {
     if (!sending) return;
     _cancelRequested = true;
+    api.cancel();
     _flushPendingText();
     _updateAssistantById(_assistantId, (message) => message.copyWith(status: MessageStatus.canceled));
     final subscription = _subscription;
@@ -635,17 +695,10 @@ class AppController extends ChangeNotifier {
   void _updateAssistantById(String? id, ChatMessage Function(ChatMessage) update) {
     final conversation = activeConversation;
     if (conversation == null || id == null) return;
-    var changed = false;
-    final messages = <ChatMessage>[];
-    for (final message in conversation.messages) {
-      if (message.id == id) {
-        messages.add(update(message));
-        changed = true;
-      } else {
-        messages.add(message);
-      }
-    }
-    if (!changed) return;
+    final index = conversation.messages.lastIndexWhere((m) => m.id == id);
+    if (index < 0) return;
+    final messages = List<ChatMessage>.of(conversation.messages);
+    messages[index] = update(messages[index]);
     _replaceConversation(conversation.copyWith(messages: messages, updatedAt: DateTime.now()), notify: true);
   }
 
@@ -693,13 +746,14 @@ class AppController extends ChangeNotifier {
           if (paths != null) await _cleanAttachments(paths);
         }
       } catch (error) {
-        storageError = 'Conversation changes could not be saved. Retry saving. $error';
+        storageError = 'Conversation changes could not be saved. Retry saving.';
         _notify();
       }
     }
   }
 
-  bool get canAcceptMessage => ready && !sending && !_deleting.contains(activeConversationId) && !_unloaded.containsKey(activeConversationId);
+  bool get canAcceptMessage =>
+      ready && !sending && !_deleting.contains(activeConversationId) && !_unloaded.containsKey(activeConversationId);
 
   bool get hasPendingSaves => _dirtyConversationIds.isNotEmpty;
 
@@ -732,7 +786,7 @@ class AppController extends ChangeNotifier {
     try {
       await action();
     } catch (error) {
-      storageError = 'Storage operation failed: $error';
+      storageError = 'Storage operation failed.';
       _notify();
     }
   }
@@ -764,6 +818,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancelRequested = true;
+    api.cancel();
     _flushTimer?.cancel();
     _persistTimer?.cancel();
     final done = _streamDone;

@@ -1,3 +1,4 @@
+import 'package:csv/csv.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -11,8 +12,16 @@ class ReplyFile {
   final String name;
   final String content;
 
-  static const instruction =
-      'PocketCode can create downloadable files on the device. '
+  static String safeCsv(String text) {
+    final rows = const CsvToListConverter(shouldParseNumbers: false, allowInvalid: false, eol: '\n')
+        .convert(text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'));
+    final formula = RegExp(r'^(?:[\t\n]|[\s\uFEFF]*[=+@\-＝＋－＠])');
+    return const ListToCsvConverter(delimitAllFields: true).convert([
+      for (final row in rows) [for (final cell in row) formula.hasMatch(cell.toString()) ? "'$cell" : cell]
+    ]);
+  }
+
+  static const instruction = 'PocketCode can create downloadable files on the device. '
       'When the user asks for a file, provide its finished contents between two standalone lines: '
       '[[file:filename.ext]] and [[/file]]. Use one block per file. '
       'For PDF and DOCX provide the actual document text, with optional # headings and blank lines. '
@@ -22,27 +31,19 @@ class ReplyFile {
       'and put the complete requested document inside the block. A file announcement is not a summary. '
       'The app renders a Save button. Never claim to have created other binary formats.';
   static const formats = ['pdf', 'docx', 'txt', 'md', 'csv', 'json'];
-  static final _block = RegExp(
-      r'^\[\[file:([^\r\n\]]+)\]\][ \t]*\r?\n([\s\S]*?)\r?\n\[\[/file\]\][ \t]*\r?$',
-      multiLine: true);
+  static final _block =
+      RegExp(r'^\[\[file:([^\r\n\]]+)\]\][ \t]*\r?\n([\s\S]*?)\r?\n\[\[/file\]\][ \t]*\r?$', multiLine: true);
 
-  static Iterable<({int start, int end, ReplyFile file})> find(
-      String text) sync* {
+  static Iterable<({int start, int end, ReplyFile file})> find(String text) sync* {
     for (final match in _block.allMatches(text)) {
       final raw = match[1]!.trim().split(RegExp(r'[/\\]')).last;
-      final clean = raw.replaceAll(
-          RegExp(r'[\x00-\x1f<>:"|?*\u202a-\u202e\u2066-\u2069]'), '_');
+      final clean = raw.replaceAll(RegExp(r'[\x00-\x1f<>:"|?*\u202a-\u202e\u2066-\u2069]'), '_');
       final dot = clean.lastIndexOf('.');
       if (dot <= 0) continue;
       final ext = clean.substring(dot + 1).toLowerCase();
       if (!formats.contains(ext)) continue;
-      final stem =
-          String.fromCharCodes(clean.substring(0, dot).trim().runes.take(80));
-      yield (
-        start: match.start,
-        end: match.end,
-        file: ReplyFile('$stem.$ext', match[2]!)
-      );
+      final stem = String.fromCharCodes(clean.substring(0, dot).trim().runes.take(80));
+      yield (start: match.start, end: match.end, file: ReplyFile('$stem.$ext', match[2]!));
     }
   }
 
@@ -54,8 +55,10 @@ class ReplyFile {
       final clause = clauses[i];
       final match = format.firstMatch(clause);
       if (match == null || RegExp(r"\b(?:no|never|without|avoid|not|don't)\b").hasMatch(clause)) continue;
-      final asksForFile = RegExp(r'\b(?:create|generate|make|save|export|produce|provide|give|send|attach|download|as|into)\b').hasMatch(clause) ||
-          RegExp(r'^(?:(?:a|the) )?(?:pdf|docx|word document)(?: (?:too|please))?$').hasMatch(clause);
+      final asksForFile =
+          RegExp(r'\b(?:create|generate|make|save|export|produce|provide|give|send|attach|download|as|into)\b')
+                  .hasMatch(clause) ||
+              RegExp(r'^(?:(?:a|the) )?(?:pdf|docx|word document)(?: (?:too|please))?$').hasMatch(clause);
       if (asksForFile && clauses.indexed.any((part) => part.$1 != i && summary.hasMatch(part.$2))) {
         return match[1] == 'word document' ? 'docx' : match[1];
       }
@@ -95,9 +98,7 @@ class ReplyFile {
                         overflow: pw.TextOverflow.span,
                         text: pw.TextSpan(
                             text: line.replaceFirst(_heading, ''),
-                            style: pw.TextStyle(
-                                font: face,
-                                fontSize: _heading.hasMatch(line) ? 17 : 11))),
+                            style: pw.TextStyle(font: face, fontSize: _heading.hasMatch(line) ? 17 : 11))),
               ]));
       return doc.save();
     }
@@ -111,9 +112,8 @@ class ReplyFile {
   static final _heading = RegExp(r'^#{1,6}\s+');
   Uint8List _word() {
     final xml = XmlBuilder();
-    xml.element('w:document', attributes: {
-      'xmlns:w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-    }, nest: () {
+    xml.element('w:document', attributes: {'xmlns:w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'},
+        nest: () {
       xml.element('w:body', nest: () {
         for (final line in const LineSplitter().convert(content)) {
           xml.element('w:p', nest: () {
@@ -124,19 +124,16 @@ class ReplyFile {
                   xml.element('w:sz', attributes: {'w:val': '34'});
                 });
               }
-              final value = line.replaceFirst(_heading, '').replaceAll(
-                  RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]'), '');
-              xml.element('w:t',
-                  attributes: {'xml:space': 'preserve'},
-                  nest: () => xml.text(value));
+              final value =
+                  line.replaceFirst(_heading, '').replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]'), '');
+              xml.element('w:t', attributes: {'xml:space': 'preserve'}, nest: () => xml.text(value));
             });
           });
         }
       });
     });
     final package = Archive();
-    void part(String path, String data) =>
-        package.addFile(ArchiveFile.string(path, data));
+    void part(String path, String data) => package.addFile(ArchiveFile.string(path, data));
     part(
         '[Content_Types].xml',
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import '../models/provider_config.dart';
 
 class EndpointException implements Exception {
@@ -25,9 +26,20 @@ class EndpointUtils {
     if (uri.host.isEmpty || (uri.scheme != 'https' && uri.scheme != 'http')) {
       throw const EndpointException('Base URL must use https:// (or explicitly enabled http://).');
     }
-    if (uri.userInfo.isNotEmpty) throw const EndpointException('Enter credentials in the API key field, outside the base URL.');
-    if (uri.scheme == 'http' && !allowInsecureHttp) {
-      throw const EndpointException('HTTP is disabled. Enable “Allow insecure HTTP” for a local development endpoint.');
+    if (uri.userInfo.isNotEmpty) {
+      throw const EndpointException('Enter credentials in the API key field, outside the base URL.');
+    }
+    if (uri.scheme == 'http' &&
+        (!kDebugMode || !allowInsecureHttp || !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host))) {
+      throw const EndpointException('HTTP is disabled except for local loopback in debug builds.');
+    }
+    return uri;
+  }
+
+  static Uri validate(String input, {required bool allowInsecureHttp}) {
+    final uri = parseBase(input, allowInsecureHttp: allowInsecureHttp);
+    if (uri.hasQuery || uri.hasFragment) {
+      throw const EndpointException('Remove query parameters and fragments from the base URL.');
     }
     return uri;
   }

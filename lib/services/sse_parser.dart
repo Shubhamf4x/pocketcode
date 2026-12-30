@@ -13,15 +13,13 @@ class SseEventAccumulator {
 
   final List<String> _data = <String>[];
   String? _event;
-  SseEvent? _addLine(String line) {
-    if (line.isEmpty) return _emit();
+  void _addLine(String line) {
     final separator = line.indexOf(':');
     final field = separator < 0 ? line : line.substring(0, separator);
     var value = separator < 0 ? '' : line.substring(separator + 1);
     if (value.startsWith(' ')) value = value.substring(1);
     if (field == 'data') _data.add(value);
     if (field == 'event') _event = value;
-    return null;
   }
 
   SseEvent? _emit() {
@@ -32,14 +30,16 @@ class SseEventAccumulator {
     return event;
   }
 
-  static Stream<SseEvent> fromBytes(Stream<List<int>> bytes, {int maxEventBytes = _maxEventBytes}) async* {
-    var event = SseEventAccumulator();
+  static Stream<SseEvent> fromBytes(Stream<List<int>> bytes,
+      {int maxBytes = 8 * 1024 * 1024, int maxEventBytes = _maxEventBytes}) async* {
+    final event = SseEventAccumulator();
     final line = BytesBuilder();
+    var total = 0;
     var size = 0;
-    var discarding = false;
     var hasLine = false;
     var afterCr = false;
     await for (final chunk in bytes) {
+      if ((total += chunk.length) > maxBytes) throw const FormatException('Reply too large.');
       for (final byte in chunk) {
         if (afterCr && byte == 10) {
           afterCr = false;
@@ -49,29 +49,21 @@ class SseEventAccumulator {
         if (afterCr || byte == 10) {
           if (!hasLine) {
             final output = event._emit();
-            if (!discarding && output != null) yield output;
+            if (output != null) yield output;
             size = 0;
-            discarding = false;
-          } else if (!discarding) {
-            event._addLine(utf8.decode(line.takeBytes(), allowMalformed: true));
+          } else {
+            event._addLine(utf8.decode(line.takeBytes()));
             size++;
           }
           hasLine = false;
         } else {
           hasLine = true;
-          if (discarding) continue;
-          if (++size > maxEventBytes) {
-            discarding = true;
-            event = SseEventAccumulator();
-            line.clear();
-          } else {
-            line.addByte(byte);
-          }
+          if (++size > maxEventBytes) throw const FormatException('Event too large.');
+          line.addByte(byte);
         }
       }
     }
-    if (discarding) return;
-    if (hasLine) event._addLine(utf8.decode(line.takeBytes(), allowMalformed: true));
+    if (hasLine) event._addLine(utf8.decode(line.takeBytes()));
     final output = event._emit();
     if (output != null) yield output;
   }

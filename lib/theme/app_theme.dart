@@ -2,24 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 abstract final class AppColors {
-  static const Color background = Color(0xFFFFFFFF);
-  static const Color sidebar = Color(0xFFF9F9F9);
-  static const Color subtle = Color(0xFFF4F4F4);
-  static const Color subtleStrong = Color(0xFFEAEAEA);
-  static const Color border = Color(0xFFE4E4E7);
-  static const Color borderStrong = Color(0xFFD4D4D8);
+  static const Color background = Color(0xFFEDECE9);
+  static const Color sidebar = Color(0xFFE9E8E5);
+  static const Color subtle = Color(0xFFE4E3DF);
+  static const Color subtleStrong = Color(0xFFDCDAD5);
+  static const Color border = Color(0xFFD5D3CD);
+  static const Color borderStrong = Color(0xFFADA9A1);
 
-  static const Color onSurface = Color(0xFF0D0D0D);
-  static const Color muted = Color(0xFF8E8EA2);
-  static const Color mutedStrong = Color(0xFF6B6B80);
+  static const Color onSurface = Color(0xFF292825);
+  static const Color muted = Color(0xFF696762);
+  static const Color mutedStrong = Color(0xFF595752);
 
-  static const Color accent = Color(0xFF0D0D0D);
-  static const Color onAccent = Color(0xFFFFFFFF);
+  static const Color accent = Color(0xFF292825);
+  static const Color onAccent = Color(0xFFEDECE9);
   static const Color error = Color(0xFFD92D20);
   static const Color errorSurface = Color(0xFFFDF1F0);
   static const Color warning = Color(0xFFB45309);
   static const Color warningSurface = Color(0xFFFEF6EC);
-  static const Color codeBackground = Color(0xFFF6F6F7);
+  static const Color codeBackground = Color(0xFFE2E1DD);
 }
 
 class AppPalette {
@@ -27,29 +27,107 @@ class AppPalette {
   final bool dark;
   static AppPalette of(BuildContext context) => AppPalette(Theme.of(context).brightness == Brightness.dark);
 
-  Color get background => dark ? const Color(0xff171719) : AppColors.background;
-  Color get sidebar => dark ? const Color(0xff202023) : AppColors.sidebar;
-  Color get subtle => dark ? const Color(0xff29292d) : AppColors.subtle;
-  Color get subtleStrong => dark ? const Color(0xff36363b) : AppColors.subtleStrong;
-  Color get border => dark ? const Color(0xff404048) : AppColors.border;
-  Color get borderStrong => dark ? const Color(0xff646470) : AppColors.borderStrong;
-  Color get onSurface => dark ? const Color(0xfff4f4f5) : AppColors.onSurface;
-  Color get muted => dark ? const Color(0xffb4b4c3) : AppColors.muted;
-  Color get mutedStrong => dark ? const Color(0xffccccd5) : AppColors.mutedStrong;
-  Color get accent => dark ? const Color(0xfff1f1f3) : AppColors.accent;
-  Color get onAccent => dark ? const Color(0xff171719) : AppColors.onAccent;
+  Color get panel => dark ? const Color(0xff272727) : const Color(0xfff6f5f2);
+  Color get rim => dark ? const Color(0x19ffffff) : const Color(0xbaffffff);
+
+  LinearGradient get backdrop => LinearGradient(
+    begin: const Alignment(-0.75, -1),
+    end: const Alignment(0.15, 1),
+    stops: const [0, .48, 1],
+    colors: dark
+        ? const [Color(0xff474746), Color(0xff242424), Color(0xff161616)]
+        : const [Color(0xfffcfbf8), Color(0xffefeeeb), Color(0xffe6e5e2)],
+  );
+
+  BoxDecoration raised({double radius = 20, bool circle = false}) => BoxDecoration(
+    shape: circle ? BoxShape.circle : BoxShape.rectangle,
+    borderRadius: circle ? null : BorderRadius.circular(radius),
+    border: Border.all(color: rim, width: .7),
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: dark
+          ? const [Color(0xff393938), Color(0xff252525)]
+          : const [Color(0xfffdfcf9), Color(0xffeeedea)],
+    ),
+    boxShadow: [
+      BoxShadow(color: dark ? const Color(0x60000000) : const Color(0x25857f73),
+          offset: const Offset(3, 5), blurRadius: 11),
+      BoxShadow(color: dark ? const Color(0x0fffffff) : const Color(0xb3ffffff),
+          offset: const Offset(-2, -2), blurRadius: 6),
+    ],
+  );
+
+  Color get background => dark ? const Color(0xff171717) : AppColors.background;
+  Color get sidebar => dark ? const Color(0xff202020) : AppColors.sidebar;
+  Color get subtle => dark ? const Color(0xff292929) : AppColors.subtle;
+  Color get subtleStrong => dark ? const Color(0xff363635) : AppColors.subtleStrong;
+  Color get border => dark ? const Color(0xff464644) : AppColors.border;
+  Color get borderStrong => dark ? const Color(0xff777570) : AppColors.borderStrong;
+  Color get onSurface => dark ? const Color(0xfff2f0eb) : AppColors.onSurface;
+  Color get muted => dark ? const Color(0xffbab8b3) : AppColors.muted;
+  Color get mutedStrong => dark ? const Color(0xffd4d1ca) : AppColors.mutedStrong;
+  Color get accent => dark ? const Color(0xffe6e2da) : AppColors.accent;
+  Color get onAccent => dark ? const Color(0xff171717) : AppColors.onAccent;
   Color get error => dark ? const Color(0xffff938c) : AppColors.error;
   Color get errorSurface => dark ? const Color(0xff422627) : AppColors.errorSurface;
   Color get warning => dark ? const Color(0xffffc373) : AppColors.warning;
   Color get warningSurface => dark ? const Color(0xff3b3225) : AppColors.warningSurface;
-  Color get codeBackground => dark ? const Color(0xff222226) : AppColors.codeBackground;
+  Color get codeBackground => dark ? const Color(0xff1d1d1d) : AppColors.codeBackground;
+}
+
+class AppBackdrop extends StatelessWidget {
+  const AppBackdrop({required this.child, super.key});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(gradient: AppPalette.of(context).backdrop),
+    child: Material(type: MaterialType.transparency, child: child),
+  );
+}
+
+class SurfacePanel extends StatelessWidget {
+  const SurfacePanel({required this.child, this.margin = EdgeInsets.zero, super.key});
+  final Widget child;
+  final EdgeInsetsGeometry margin;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: margin,
+    decoration: AppPalette.of(context).raised(),
+    child: Material(
+      type: MaterialType.transparency,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    ),
+  );
+}
+
+class RoundControl extends StatelessWidget {
+  const RoundControl({required this.tooltip, required this.onPressed, required this.icon, super.key});
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final Widget icon;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: AppPalette.of(context).raised(circle: true),
+    child: IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: icon,
+      style: IconButton.styleFrom(minimumSize: const Size.square(40), disabledForegroundColor: AppPalette.of(context).muted),
+    ),
+  );
 }
 
 abstract final class AppMetrics {
   static const double bubbleRadius = 22.0;
   static const double userBubbleMaxWidth = 620.0;
   static const double assistantMaxWidth = 780.0;
-  static const double composerRadius = 26.0;
+  static const double composerRadius = 24.0;
   static const double cardRadius = 16.0;
   static const double sidebarWidth = 285.0;
   static const double wideLayoutBreakpoint = 850.0;
@@ -87,6 +165,11 @@ class AppTheme {
       secondaryContainer: colors.subtle,
       onSecondaryContainer: colors.onSurface,
       surface: colors.background,
+      surfaceContainer: colors.panel,
+      surfaceContainerLow: colors.panel,
+      surfaceContainerHigh: colors.panel,
+      surfaceTint: Colors.transparent,
+      tertiary: colors.accent,
       onSurface: colors.onSurface,
       surfaceContainerHighest: colors.subtle,
       onSurfaceVariant: colors.muted,
@@ -111,13 +194,14 @@ class AppTheme {
     return base.copyWith(
       textTheme: _textTheme(base.textTheme, colors),
       appBarTheme: AppBarTheme(
-        backgroundColor: colors.background,
+        backgroundColor: Colors.transparent,
         foregroundColor: colors.onSurface,
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
         centerTitle: true,
         titleTextStyle: TextStyle(
+          fontFamily: 'GoogleSans',
           color: colors.onSurface,
           fontSize: AppType.title,
           fontWeight: FontWeight.w600,
@@ -158,7 +242,7 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        color: colors.background,
+        color: colors.panel,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         margin: EdgeInsets.zero,
@@ -168,17 +252,18 @@ class AppTheme {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: colors.background,
+        backgroundColor: colors.panel,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(24))),
         titleTextStyle: TextStyle(
+          fontFamily: 'GoogleSans',
           color: colors.onSurface,
           fontSize: AppType.title,
           fontWeight: FontWeight.w600,
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: colors.background,
+        backgroundColor: colors.panel,
         surfaceTintColor: Colors.transparent,
         showDragHandle: true,
         dragHandleColor: colors.borderStrong,
@@ -208,6 +293,7 @@ class AppTheme {
       iconTheme: IconThemeData(color: colors.onSurface),
       progressIndicatorTheme: ProgressIndicatorThemeData(color: colors.accent),
       sliderTheme: SliderThemeData(
+        trackHeight: 3,
         activeTrackColor: colors.accent,
         thumbColor: colors.accent,
         inactiveTrackColor: colors.borderStrong,
@@ -225,7 +311,7 @@ class AppTheme {
         selectionHandleColor: colors.onSurface,
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: colors.background,
+        color: colors.panel,
         surfaceTintColor: Colors.transparent,
         elevation: 8,
         shape: RoundedRectangleBorder(
@@ -244,7 +330,7 @@ class AppTheme {
         style: FilledButton.styleFrom(
           backgroundColor: colors.accent,
           foregroundColor: colors.onAccent,
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+          textStyle: const TextStyle(fontFamily: 'GoogleSans', fontWeight: FontWeight.w600, fontSize: 14.5),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape: const StadiumBorder(),
         ),
@@ -252,7 +338,7 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: colors.onSurface,
-          textStyle: const TextStyle(fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(fontFamily: 'GoogleSans', fontWeight: FontWeight.w600),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -260,7 +346,7 @@ class AppTheme {
           foregroundColor: colors.onSurface,
           side: BorderSide(color: colors.borderStrong),
           shape: const StadiumBorder(),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+          textStyle: const TextStyle(fontFamily: 'GoogleSans', fontWeight: FontWeight.w600, fontSize: 14.5),
         ),
       ),
       dropdownMenuTheme: DropdownMenuThemeData(

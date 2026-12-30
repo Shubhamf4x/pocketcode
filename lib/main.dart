@@ -12,12 +12,11 @@ void main() {
     WidgetsFlutterBinding.ensureInitialized();
 
     FlutterError.onError = (details) {
-      FlutterError.presentError(details);
-      if (kReleaseMode) debugPrint('Flutter error: ${details.exceptionAsString()}');
+      if (kDebugMode) FlutterError.presentError(details);
     };
 
     PlatformDispatcher.instance.onError = (error, stack) {
-      debugPrint('Unhandled platform error: $error');
+      debugPrint('Unhandled platform error');
       return true;
     };
 
@@ -25,7 +24,7 @@ void main() {
 
     runApp(const PocketCodeApp());
   }, (error, stack) {
-    debugPrint('Unhandled zone error: $error');
+    debugPrint('Unhandled zone error');
   });
 }
 

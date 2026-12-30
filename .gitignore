@@ -24,3 +24,9 @@ assets/fonts/*
 # OS
 .DS_Store
 Thumbs.db
+*.dpapi
+android/.kotlin/
+*.iml
+*.apk
+*.aab
+*.keystore

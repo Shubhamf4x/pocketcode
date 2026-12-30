@@ -17,8 +17,29 @@ class _MemoryStorage extends Fake implements StorageService {
   Future<void> saveConversation(Conversation conversation) async {}
 }
 
-
 void main() {
+  testWidgets('Markdown images require consent and code has a copy action', (tester) async {
+    final c = AppController(_MemoryStorage())
+      ..ready = true
+      ..activeConversationId = 'a'
+      ..conversations = [
+        Conversation(id: 'a', title: 'Chat', updatedAt: DateTime(2026), messages: [
+          ChatMessage(
+              id: 'reply',
+              role: MessageRole.assistant,
+              createdAt: DateTime(2026),
+              content: '![image](https://example.org/a)\n\n![local](file:///private)\n\n~~~dart\nprint(1);\n~~~')
+        ])
+      ];
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: HomeScreen(controller: c)));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Load image from example.org'), findsOneWidget);
+    expect(find.text('[Blocked image]'), findsOneWidget);
+    expect(find.byType(Image), findsNothing);
+    expect(find.byTooltip('Copy code'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
   testWidgets('Material smoke test', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -64,6 +85,7 @@ void main() {
       await tester.tap(find.byTooltip('Conversation settings'));
       await tester.pumpAndSettle();
     }
+
     await open();
     await tester.enterText(prompt, 'Explain in plain language.');
     tester.widget<Slider>(find.byType(Slider)).onChanged!(1.4);

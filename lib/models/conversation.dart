@@ -7,6 +7,7 @@ class Conversation {
     required this.updatedAt,
     required this.messages,
     this.systemPrompt = '',
+    this.destination,
     this.temperature = 0.2,
   });
 
@@ -15,6 +16,7 @@ class Conversation {
   final DateTime updatedAt;
   final List<ChatMessage> messages;
   final String systemPrompt;
+  final String? destination;
   final double temperature;
 
   Conversation copyWith({
@@ -22,10 +24,12 @@ class Conversation {
     DateTime? updatedAt,
     List<ChatMessage>? messages,
     String? systemPrompt,
+    String? destination,
     double? temperature,
   }) =>
       Conversation(
         id: id,
+        destination: destination ?? this.destination,
         title: title ?? this.title,
         updatedAt: updatedAt ?? this.updatedAt,
         messages: messages ?? this.messages,
@@ -35,6 +39,7 @@ class Conversation {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'destination': destination,
         'title': title,
         'updatedAt': updatedAt.toIso8601String(),
         'messages': [for (final message in messages) message.toJson()],
@@ -43,6 +48,7 @@ class Conversation {
       };
 
   factory Conversation.fromJson(Map<String, dynamic> json) => Conversation(
+        destination: json['destination'] as String?,
         id: json['id'] as String? ?? DateTime.now().microsecondsSinceEpoch.toString(),
         title: json['title'] as String? ?? 'New conversation',
         updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ?? DateTime.now(),

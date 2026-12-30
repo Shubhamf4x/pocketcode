@@ -15,6 +15,7 @@ internal object PdfAttachment {
     fun read(file: File, ownedDirectory: File): Any {
         require(file.canonicalFile.parentFile == ownedDirectory.canonicalFile) { "Reattach the PDF from this device." }
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            check(file.delete())
             PdfRenderer(descriptor).use { pdf ->
                 if (Build.VERSION.SDK_INT >= 35) {
                     val text = StringBuilder()

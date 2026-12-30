@@ -9,12 +9,15 @@ class ProviderConfig {
     required this.baseUrl,
     required this.protocol,
     required this.models,
+    this.slot,
     this.allowInsecureHttp = false,
     this.activeModel,
     this.maxOutputTokens,
     this.contextWindow,
   });
 
+  final String? slot;
+  String get credential => slot ?? id;
   final String id;
   final String name;
   final String baseUrl;
@@ -40,6 +43,7 @@ class ProviderConfig {
   }) =>
       ProviderConfig(
         id: id,
+        slot: slot,
         name: name ?? this.name,
         baseUrl: baseUrl ?? this.baseUrl,
         protocol: protocol ?? this.protocol,
@@ -52,6 +56,7 @@ class ProviderConfig {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        if (slot != null) 'slot': slot,
         'name': name,
         'baseUrl': baseUrl,
         'protocol': protocol.name,
@@ -63,6 +68,7 @@ class ProviderConfig {
       };
 
   factory ProviderConfig.fromJson(Map<String, dynamic> json) => ProviderConfig(
+        slot: json['slot'] as String?,
         id: json['id'] as String? ?? DateTime.now().microsecondsSinceEpoch.toString(),
         name: json['name'] as String? ?? 'Provider',
         baseUrl: json['baseUrl'] as String? ?? '',

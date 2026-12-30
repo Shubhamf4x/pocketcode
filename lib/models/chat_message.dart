@@ -3,20 +3,30 @@ enum MessageRole { system, user, assistant }
 enum MessageStatus { complete, streaming, canceled, error }
 
 class MessageAttachment {
-  const MessageAttachment({required this.name, required this.mimeType, required this.isImage, required this.path, this.encoded, this.extractedText});
+  const MessageAttachment(
+      {required this.name,
+      required this.mimeType,
+      required this.isImage,
+      required this.path,
+      this.encoded,
+      this.imagePrepared = false,
+      this.extractedText});
 
   final String name;
   final String mimeType;
   final bool isImage;
+  final bool imagePrepared;
   final String path;
   final String? encoded;
   final String? extractedText;
 
-  Map<String, dynamic> toJson() => {'name': name, 'mimeType': mimeType, 'isImage': isImage, 'path': path};
+  Map<String, dynamic> toJson() =>
+      {'name': name, 'mimeType': mimeType, 'isImage': isImage, 'path': path, if (imagePrepared) 'imagePrepared': true};
 
   factory MessageAttachment.fromJson(Map<String, dynamic> json) => MessageAttachment(
         name: json['name'] as String? ?? 'attachment',
         mimeType: json['mimeType'] as String? ?? 'application/octet-stream',
+        imagePrepared: json['imagePrepared'] == true,
         isImage: json['isImage'] as bool? ?? false,
         path: json['path'] as String? ?? '',
       );

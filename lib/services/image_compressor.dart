@@ -1,133 +1,52 @@
-import 'dart:async';
-import 'dart:collection';
-import 'dart:io';
+import 'dart:ui' as ui;
 import 'dart:isolate';
 import 'dart:typed_data';
-
+import 'dart:math';
 import 'package:image/image.dart' as img;
 
 class ImageCompressor {
-  ImageCompressor._();
-
-  static const _maxEdge = 1568;
-
-  static const _targetBytes = 700 * 1024;
-
-  static const _qualities = <int>[85, 70, 55, 40, 30];
-
-  static const _maxConcurrent = 3;
-
-  static final _queue = Queue<_CompressionJob>();
-  static int _active = 0;
-
-  static const _jpegMagic = [0xFF, 0xD8];
-
-  static Future<List<int>?> compressForChat(File file) {
-    final job = _CompressionJob(file);
-    _queue.add(job);
-    _pump();
-    return job.completer.future;
+  static Future<void> _tail = Future.value();
+  static Future<Uint8List> sanitize(Uint8List source, {int edge = 1568}) {
+    final result = _tail.then((_) => _resize(source, edge));
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 
-  static void _pump() {
-    while (_active < _maxConcurrent && _queue.isNotEmpty) {
-      final job = _queue.removeFirst();
-      _active++;
-      job.run().whenComplete(() {
-        _active--;
-        _pump();
-      });
-    }
-  }
-
-  static bool looksLikeJpeg(List<int> bytes) {
-    if (bytes.length < 2) return false;
-    return bytes[0] == _jpegMagic[0] && bytes[1] == _jpegMagic[1];
-  }
-
-  static bool _looksLikeGif(Uint8List bytes) {
-    if (bytes.length < 6) return false;
-    return bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38;
-  }
-}
-
-class _CompressionJob {
-  _CompressionJob(this.file) : completer = Completer<List<int>?>();
-
-  final File file;
-  final Completer<List<int>?> completer;
-
-  Future<void> run() async {
+  static Future<Uint8List> _resize(Uint8List source, int edge) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(source);
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    ui.Image? frame;
     try {
-      Uint8List bytes;
-      try {
-        if (await file.length() <= ImageCompressor._targetBytes) {
-          completer.complete(null);
-          return;
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width, h = descriptor.height;
+      if (w * h > 64000000 || max(w, h) > 16384 || min(w, h) < 1) throw const FormatException('Unsupported dimensions');
+      final scale = min(1.0, edge / max(w, h));
+      codec = await descriptor.instantiateCodec(
+          targetWidth: max(1, (w * scale).round()), targetHeight: max(1, (h * scale).round()));
+      frame = (await codec.getNextFrame()).image;
+      final raw = (await frame.toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
+      final width = frame.width, height = frame.height;
+      return await _encode(raw, width, height);
+    } finally {
+      frame?.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
+    }
+  }
+
+  static Future<Uint8List> _encode(ByteData pixels, int width, int height) => Isolate.run(() {
+        final bytes = pixels.buffer.asUint8List();
+        final image = img.Image.fromBytes(width: width, height: height, bytes: pixels.buffer, numChannels: 4);
+        for (int i = 3; i < bytes.length; i += 4) {
+          if (bytes[i] != 255) return img.encodePng(image);
         }
-        bytes = await file.readAsBytes();
-      } catch (_) {
-        completer.complete(null);
-        return;
-      }
-      if (bytes.isEmpty || ImageCompressor._looksLikeGif(bytes) || bytes.length <= ImageCompressor._targetBytes) {
-        completer.complete(null);
-        return;
-      }
-      completer.complete(await Isolate.run<List<int>?>(() => _compressSync(bytes)));
-    } catch (error) {
-      if (!completer.isCompleted) completer.completeError(error);
-    }
-  }
-}
-
-List<int>? _compressSync(Uint8List bytes) {
-  try {
-    final decoder = img.findDecoderForData(bytes);
-    if (decoder == null) return null;
-    final decoded = decoder.decode(bytes);
-    if (decoded == null || decoded.numFrames > 1 || decoded.width == 0 || decoded.height == 0) return null;
-
-    final flattened = img.Image(
-      width: decoded.width,
-      height: decoded.height,
-      numChannels: 3,
-    );
-    img.fill(flattened, color: img.ColorRgb8(255, 255, 255));
-    img.compositeImage(flattened, decoded);
-    var current = _fitToMaxEdge(flattened);
-    List<int>? smallest;
-    for (var round = 0; round < 4; round++) {
-      for (final quality in ImageCompressor._qualities) {
-        final encoded = img.encodeJpg(current, quality: quality);
-        if (encoded.length <= ImageCompressor._targetBytes) return encoded;
-        if (smallest == null || encoded.length < smallest.length) smallest = encoded;
-      }
-      final width = (current.width * 0.7).round().clamp(64, ImageCompressor._maxEdge);
-      final height = (current.height * 0.7).round().clamp(64, ImageCompressor._maxEdge);
-      if (width >= current.width) break;
-      current = img.copyResize(
-        current,
-        width: width,
-        height: height,
-        interpolation: img.Interpolation.average,
-      );
-    }
-    return smallest;
-  } catch (_) {
-    return null;
-  }
-}
-
-img.Image _fitToMaxEdge(img.Image image) {
-  final largest = image.width > image.height ? image.width : image.height;
-  if (largest <= ImageCompressor._maxEdge) return image;
-  final width = (image.width * ImageCompressor._maxEdge / largest).round();
-  final height = (image.height * ImageCompressor._maxEdge / largest).round();
-  return img.copyResize(
-    image,
-    width: width,
-    height: height,
-    interpolation: img.Interpolation.average,
-  );
+        for (final q in [85, 70, 55]) {
+          final jpg = img.encodeJpg(image, quality: q);
+          if (jpg.length <= 700 * 1024) return jpg;
+        }
+        return img.encodeJpg(image, quality: 40);
+      });
+  static bool looksLikeJpeg(List<int> bytes) => bytes.length >= 2 && bytes[0] == 255 && bytes[1] == 216;
 }

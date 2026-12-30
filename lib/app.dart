@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -22,7 +23,7 @@ class _PocketCodeAppState extends State<PocketCodeApp> {
   Widget build(BuildContext context) => FutureBuilder<StorageService>(
         future: _storage,
         builder: (context, snapshot) {
-          if (snapshot.hasError) return _StartupFrame(error: snapshot.error!);
+          if (snapshot.hasError) return const _StartupFrame();
           if (!snapshot.hasData) return const _LoadingFrame();
           return _AppWithController(storage: snapshot.data!);
         },
@@ -41,9 +42,7 @@ class _LoadingFrame extends StatelessWidget {
 }
 
 class _StartupFrame extends StatelessWidget {
-  const _StartupFrame({required this.error});
-
-  final Object error;
+  const _StartupFrame();
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -61,7 +60,7 @@ class _StartupFrame extends StatelessWidget {
                   const Text('PocketCode could not start', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 8),
                   Text(
-                    'Local storage is unavailable on this device.\n$error',
+                    'Local storage is unavailable. Unlock your device and retry. Keep your app data intact.',
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: AppColors.muted, fontSize: 13),
                   ),
@@ -84,6 +83,36 @@ class _AppWithController extends StatefulWidget {
 
 class _AppWithControllerState extends State<_AppWithController> {
   late final AppController controller = AppController(widget.storage);
+  late bool locked = widget.storage.locked;
+  bool busy = false;
+  Timer? pendingUnlock;
+  void resume() {
+    if (pendingUnlock?.isActive != true || !mounted) return;
+    pendingUnlock?.cancel();
+    setState(() => locked = false);
+  }
+
+  late final AppLifecycleListener lifecycle;
+  Future<void> unlock() async {
+    if (busy) return;
+    busy = true;
+    final ok = await widget.storage.authenticate();
+    busy = false;
+    if (!mounted) return;
+    if (!ok) return;
+    pendingUnlock?.cancel();
+    pendingUnlock = Timer(const Duration(seconds: 3), () {
+      pendingUnlock = null;
+    });
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) resume();
+  }
+
+  void hide() {
+    pendingUnlock?.cancel();
+    controller.flush();
+    if (widget.storage.locked && mounted) setState(() => locked = true);
+  }
+
   bool _lastDarkMode = false;
   static final _darkTheme = AppTheme.dark();
   double _lastRebuiltScale = 0;
@@ -92,6 +121,8 @@ class _AppWithControllerState extends State<_AppWithController> {
   void initState() {
     super.initState();
     controller.addListener(_onControllerChanged);
+    controller.api.allowExtra = widget.storage.extras;
+    lifecycle = AppLifecycleListener(onHide: hide, onPause: hide, onResume: resume);
     controller.initialize();
   }
 
@@ -107,6 +138,8 @@ class _AppWithControllerState extends State<_AppWithController> {
   @override
   void dispose() {
     controller.removeListener(_onControllerChanged);
+    pendingUnlock?.cancel();
+    lifecycle.dispose();
     controller.dispose();
     super.dispose();
   }
@@ -128,7 +161,14 @@ class _AppWithControllerState extends State<_AppWithController> {
                 systemNavigationBarColor: AppPalette.of(context).background,
                 systemNavigationBarIconBrightness: controller.darkMode ? Brightness.light : Brightness.dark,
               ),
-              child: child!,
+              child: Stack(fit: StackFit.expand, children: [
+                Offstage(offstage: locked, child: ExcludeFocus(excluding: locked, child: child!)),
+                if (locked)
+                  Material(
+                      child: Center(
+                          child: FilledButton.icon(
+                              onPressed: unlock, icon: const Icon(Icons.lock), label: const Text('Unlock PocketCode'))))
+              ]),
             ),
           );
         },

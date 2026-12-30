@@ -1,7 +1,7 @@
 name: pocketcode
 description: An open-source AI coding assistant for Android. Bring your own model.
 publish_to: 'none'
-version: 0.3.4+7
+version: 0.3.6+10
 
 environment:
   sdk: '>=3.6.0 <4.0.0'
@@ -17,10 +17,13 @@ dependencies:
   path_provider: ^2.1.5
   speech_to_text: ^7.5.0
   flutter_markdown_plus: ^1.0.12
-  file_selector: ^1.1.0
   pdf: ^3.13.1
   archive: ^4.7.1
   xml: ^7.1.0
+  cryptography: ^2.9.0
+  local_auth: ^3.0.4
+  csv: 6.0.0
+  markdown: ^7.4.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

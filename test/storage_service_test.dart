@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,7 +22,69 @@ Conversation _conversation(String id, {DateTime? updatedAt}) => Conversation(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  test('legacy chat migration, attachment encryption, index deletion and missing key', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = _tempDir();
+    final chats = await Directory('${root.path}/conversations').create();
+    final file = await File('${chats.path}/c_x.json').writeAsString(jsonEncode(_conversation('x').toJson()));
+    final attachments = await Directory('${root.path}/attachments').create();
+    final legacy = await File('${attachments.path}/123_note.txt').writeAsString('unique secret');
+    final storage = await StorageService.open(conversationsDir: chats);
+    expect(latin1.decode(await file.readAsBytes()), isNot(contains('Conversation x')));
+    expect(utf8.decode(await storage.files.attachment(legacy.path)), 'unique secret');
+    final bytes = await legacy.readAsBytes();
+    expect(latin1.decode(bytes), isNot(contains('unique secret')));
+    bytes.last ^= 1;
+    await legacy.writeAsBytes(bytes);
+    await expectLater(storage.files.attachment(legacy.path), throwsA(anything));
+    await expectLater(storage.files.attachment(file.path), throwsA(anything));
+    final stored = await storage.files.store(utf8.encode('draft'));
+    expect(utf8.decode(await storage.files.attachment(stored)), 'draft');
+    await File('${chats.path}/encrypted.v1').delete();
+    final next = await StorageService.open(conversationsDir: chats);
+    expect((await next.loadSummaries()).single.$1.id, 'x');
+    await next.deleteConversationFile('x');
+    expect(await File('${chats.path}/history.index').exists(), isFalse);
+    FlutterSecureStorage.setMockInitialValues({});
+    await expectLater(StorageService.open(conversationsDir: chats), throwsStateError);
+  });
+  test('legacy URL secrets are removed and unbound keys are refused', () async {
+    FlutterSecureStorage.setMockInitialValues({'apiKey.old': 'unbound'});
+    SharedPreferences.setMockInitialValues({
+      'providers.v1': jsonEncode([
+        {'id': 'old', 'baseUrl': 'https://example.org/api?token=secret#fragment'}
+      ])
+    });
+    final storage = await StorageService.open(conversationsDir: _tempDir());
+    expect(storage.loadProviders().single.baseUrl, 'https://example.org/api');
+    expect(await storage.readApiKey('old', origin: 'https://example.org'), isNull);
+  });
+  test('restart retires uncommitted and replaced key slots without losing the committed key', () async {
+    final dir = _tempDir();
+    const url = 'https://example.org';
+    SharedPreferences.setMockInitialValues({
+      'providers.v1': jsonEncode([
+        {'id': 'p', 'baseUrl': url, 'slot': 'p.a'}
+      ])
+    });
+    final first = await StorageService.open(conversationsDir: dir);
+    await first.writeApiKey('p.a', 'old', origin: url);
+    await first.writeApiKey('p.b', 'staged', origin: url);
+    final second = await StorageService.open(conversationsDir: dir);
+    expect(await second.readApiKey('p', origin: url), 'old');
+    expect(await second.readApiKey('p.b', origin: url), isNull);
+    await second.writeApiKey('p.c', 'new', origin: url);
+    await (await SharedPreferences.getInstance()).setString(
+        'providers.v1',
+        jsonEncode([
+          {'id': 'p', 'baseUrl': url, 'slot': 'p.c'}
+        ]));
+    final last = await StorageService.open(conversationsDir: dir);
+    expect(await last.readApiKey('p', origin: url), 'new');
+    expect(await last.readApiKey('p.a', origin: url), isNull);
+  });
   test('providers round trip through preferences', () async {
     SharedPreferences.setMockInitialValues({});
     final storage = await StorageService.open(conversationsDir: _tempDir());
@@ -30,14 +93,18 @@ void main() {
   });
 
   test('keeps healthy providers and preserves malformed data before a save', () async {
-    final raw = jsonEncode([{'id': 'usable', 'name': 'Local'}, {'id': 42}]);
+    final raw = jsonEncode([
+      {'id': 'usable', 'name': 'Local'},
+      {'id': 42}
+    ]);
     SharedPreferences.setMockInitialValues({'providers.v1': raw});
     final storage = await StorageService.open(conversationsDir: _tempDir());
     expect(storage.loadProviders().single.id, 'usable');
     await storage.saveProviders(storage.loadProviders());
     final prefs = await SharedPreferences.getInstance();
     final backup = prefs.getKeys().singleWhere((key) => key.startsWith('providers.recovery.'));
-    expect(prefs.getString(backup), raw);
+    expect(prefs.getString(backup), 'vault:$backup');
+    expect(utf8.decode(storage.files.read(File('${storage.files.root.parent.path}/$backup'))), raw);
   });
 
   test('conversation IDs and attachment cleanup stay inside owned directories', () async {
@@ -138,7 +205,8 @@ void main() {
     final loaded = storage.loadConversations();
     expect(loaded.map((c) => c.id).toSet(), {'legacy1', 'legacy2'});
 
-    expect(SharedPreferences.getInstance().then((prefs) => prefs.getString(StorageService.legacyConversationsKey)), completion(isNull));
+    expect(SharedPreferences.getInstance().then((prefs) => prefs.getString(StorageService.legacyConversationsKey)),
+        completion(isNull));
     final reopened = await StorageService.open(conversationsDir: dir);
     expect(reopened.loadConversations(), hasLength(2));
   });
@@ -156,7 +224,8 @@ void main() {
   });
 
   test('unexpected legacy shapes are handled defensively on migration', () async {
-    SharedPreferences.setMockInitialValues({StorageService.legacyConversationsKey: '[{"id":"ok","messages":[{"id":"m"}]}, 42, null]'});
+    SharedPreferences.setMockInitialValues(
+        {StorageService.legacyConversationsKey: '[{"id":"ok","messages":[{"id":"m"}]}, 42, null]'});
     final storage = await StorageService.open(conversationsDir: _tempDir());
     final loaded = storage.loadConversations();
     expect(loaded, hasLength(1));

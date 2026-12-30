@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:image/image.dart' as img;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:archive/archive.dart';
 import 'package:pocketcode/services/reply_file.dart';
@@ -24,14 +25,15 @@ ProviderConfig _provider(
       contextWindow: contextWindow,
     );
 
-List<dynamic> _chatMessages(Map<String, dynamic> body) =>
-    (body['messages'] as List<dynamic>).where((message) => (message as Map<String, dynamic>)['role'] != 'system').toList();
+List<dynamic> _chatMessages(Map<String, dynamic> body) => (body['messages'] as List<dynamic>)
+    .where((message) => (message as Map<String, dynamic>)['role'] != 'system')
+    .toList();
 
 void main() {
   late ApiClient api;
 
   setUp(() {
-    api = ApiClient();
+    api = ApiClient(readAttachment: (path) => File(path).readAsBytes());
   });
 
   Future<Stream<ChatDelta>> streamResponse(ProviderProtocol protocol, String events) async {
@@ -46,18 +48,35 @@ void main() {
     return api.stream(provider: provider, apiKey: 'test', model: 'm1', messages: [], systemPrompt: '', temperature: 0);
   }
 
-  test('an interrupted HTTP stream reports a failure after delivering its partial text', () async {
+  test('a malformed event before DONE cannot complete a partial response', () async {
     final stream = await streamResponse(ProviderProtocol.openAiCompatible,
-        'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
-    await expectLater(stream, emitsInOrder([
-      isA<ChatDelta>().having((value) => value.text, 'text', 'partial'),
-      emitsError(isA<ApiException>()),
-      emitsDone,
-    ]));
+        'data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {invalid\n\ndata: [DONE]\n\n');
+    await expectLater(
+        stream,
+        emitsInOrder(
+            [isA<ChatDelta>().having((v) => v.text, 'text', 'partial'), emitsError(isA<ApiException>()), emitsDone]));
+  });
+  test('stream errors cannot echo personal content', () async {
+    final stream =
+        await streamResponse(ProviderProtocol.openAiCompatible, 'data: {"error":{"message":"private text"}}\n\n');
+    await expectLater(
+        stream, emitsError(isA<ApiException>().having((e) => e.message, 'message', isNot(contains('private text')))));
+  });
+  test('an interrupted HTTP stream reports a failure after delivering its partial text', () async {
+    final stream = await streamResponse(
+        ProviderProtocol.openAiCompatible, 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+    await expectLater(
+        stream,
+        emitsInOrder([
+          isA<ChatDelta>().having((value) => value.text, 'text', 'partial'),
+          emitsError(isA<ApiException>()),
+          emitsDone,
+        ]));
   });
 
   test('Anthropic input usage comes from the message_start envelope', () async {
-    final stream = await streamResponse(ProviderProtocol.anthropic,
+    final stream = await streamResponse(
+        ProviderProtocol.anthropic,
         'data: {"type":"message_start","message":{"usage":{"input_tokens":17}}}\n\n'
         'data: {"type":"message_stop"}\n\n');
     final deltas = await stream.toList();
@@ -72,20 +91,41 @@ void main() {
       const file = '[[file:notes.docx]]\nDocument body\n[[/file]]';
       final requestCheck = server.first.then((request) async {
         final body = jsonDecode(await utf8.decoder.bind(request).join());
-        final instructions = protocol == ProviderProtocol.anthropic ? body['system'] : body['messages'].first['content'];
+        final instructions =
+            protocol == ProviderProtocol.anthropic ? body['system'] : body['messages'].first['content'];
         expect(instructions, contains('Use short sentences.'));
         expect(instructions, contains('[[file:filename.ext]]'));
         final event = protocol == ProviderProtocol.anthropic
-            ? {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': file}}
-            : {'choices': [{'delta': {'content': file}}]};
+            ? {
+                'type': 'content_block_delta',
+                'delta': {'type': 'text_delta', 'text': file}
+              }
+            : {
+                'choices': [
+                  {
+                    'delta': {'content': file}
+                  }
+                ]
+              };
         request.response.write('data: ${jsonEncode(event)}\n\n');
-        request.response.write(protocol == ProviderProtocol.anthropic ? 'data: {"type":"message_stop"}\n\n' : 'data: [DONE]\n\n');
+        request.response
+            .write(protocol == ProviderProtocol.anthropic ? 'data: {"type":"message_stop"}\n\n' : 'data: [DONE]\n\n');
         await request.response.close();
       });
-      final provider = _provider(protocol).copyWith(baseUrl: 'http://127.0.0.1:${server.port}', allowInsecureHttp: true);
-      final deltas = await api.stream(provider: provider, apiKey: 'test', model: 'm1',
-          messages: [ChatMessage(id: 'q', role: MessageRole.user, content: 'Create a Word document', createdAt: DateTime(2026))],
-          systemPrompt: 'Use short sentences.', temperature: 0).toList();
+      final provider =
+          _provider(protocol).copyWith(baseUrl: 'http://127.0.0.1:${server.port}', allowInsecureHttp: true);
+      final deltas = await api
+          .stream(
+              provider: provider,
+              apiKey: 'test',
+              model: 'm1',
+              messages: [
+                ChatMessage(
+                    id: 'q', role: MessageRole.user, content: 'Create a Word document', createdAt: DateTime(2026))
+              ],
+              systemPrompt: 'Use short sentences.',
+              temperature: 0)
+          .toList();
       await requestCheck;
       expect(deltas.map((d) => d.text).join(), file);
     });
@@ -109,17 +149,36 @@ void main() {
             _ => '$summary\n$file',
           };
           final event = protocol == ProviderProtocol.anthropic
-              ? {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': text}}
-              : {'choices': [{'delta': {'content': text}}]};
+              ? {
+                  'type': 'content_block_delta',
+                  'delta': {'type': 'text_delta', 'text': text}
+                }
+              : {
+                  'choices': [
+                    {
+                      'delta': {'content': text}
+                    }
+                  ]
+                };
           request.response.write('data: ${jsonEncode(event)}\n\n');
-          request.response.write(protocol == ProviderProtocol.anthropic ? 'data: {"type":"message_stop"}\n\n' : 'data: [DONE]\n\n');
+          request.response
+              .write(protocol == ProviderProtocol.anthropic ? 'data: {"type":"message_stop"}\n\n' : 'data: [DONE]\n\n');
           await request.response.close();
         });
-        final provider = _provider(protocol).copyWith(baseUrl: 'http://127.0.0.1:${server.port}', allowInsecureHttp: true);
-        final prompt = format == 'pdf' ? 'Give me a summary and generate me a PDF too' : 'Create me a DOCX on the project and give me a short summary about its impact';
-        final deltas = await api.stream(provider: provider, apiKey: 'test', model: 'm1',
-          messages: [ChatMessage(id: 'q', role: MessageRole.user, content: prompt, createdAt: DateTime(2026))],
-          systemPrompt: '', temperature: 0).toList();
+        final provider =
+            _provider(protocol).copyWith(baseUrl: 'http://127.0.0.1:${server.port}', allowInsecureHttp: true);
+        final prompt = format == 'pdf'
+            ? 'Give me a summary and generate me a PDF too'
+            : 'Create me a DOCX on the project and give me a short summary about its impact';
+        final deltas = await api
+            .stream(
+                provider: provider,
+                apiKey: 'test',
+                model: 'm1',
+                messages: [ChatMessage(id: 'q', role: MessageRole.user, content: prompt, createdAt: DateTime(2026))],
+                systemPrompt: '',
+                temperature: 0)
+            .toList();
         final reply = deltas.map((d) => d.text).join();
         expect(ReplyFile.chatText(reply), contains(summary));
         expect(ReplyFile.find(reply).single.file.content, 'Full report about local services.');
@@ -142,14 +201,16 @@ void main() {
         await request.response.close();
       }
     });
-    final provider = _provider(ProviderProtocol.openAiCompatible).copyWith(baseUrl: 'http://127.0.0.1:${server.port}', allowInsecureHttp: true);
+    final provider = _provider(ProviderProtocol.openAiCompatible)
+        .copyWith(baseUrl: 'http://127.0.0.1:${server.port}', allowInsecureHttp: true);
     await expectLater(api.discoverModels(provider, apiKey: 'custom'), throwsA(isA<ApiException>()));
     expect(paths, ['/models']);
   });
 
   group('request body', () {
     test('uses only the user system prompt — no hidden identity injection', () {
-      final body = api.bodyForTest(_provider(ProviderProtocol.openAiCompatible), 'my-model-x', const [], 'Be terse', 0.4);
+      final body =
+          api.bodyForTest(_provider(ProviderProtocol.openAiCompatible), 'my-model-x', const [], 'Be terse', 0.4);
       final messages = body['messages'] as List<dynamic>;
       expect(messages.first['role'], 'system');
       expect(messages.first['content'], 'Be terse');
@@ -175,7 +236,8 @@ void main() {
     });
 
     test('anthropic honors a configured max output tokens', () {
-      final body = api.bodyForTest(_provider(ProviderProtocol.anthropic, maxOutputTokens: 4096), 'm1', const [], '', 0.5);
+      final body =
+          api.bodyForTest(_provider(ProviderProtocol.anthropic, maxOutputTokens: 4096), 'm1', const [], '', 0.5);
       expect(body['max_tokens'], 4096);
     });
 
@@ -200,7 +262,8 @@ void main() {
     test('excludes incomplete (streaming/error) messages from context', () {
       final messages = [
         ChatMessage(id: 'u1', role: MessageRole.user, content: 'q', createdAt: DateTime(2025)),
-        ChatMessage(id: 'a1', role: MessageRole.assistant, content: '', createdAt: DateTime(2025), status: MessageStatus.error),
+        ChatMessage(
+            id: 'a1', role: MessageRole.assistant, content: '', createdAt: DateTime(2025), status: MessageStatus.error),
         ChatMessage(id: 'u2', role: MessageRole.user, content: 'q2', createdAt: DateTime(2025)),
       ];
       final body = api.bodyForTest(_provider(ProviderProtocol.openAiCompatible), 'm1', messages, '', 0.4);
@@ -210,7 +273,12 @@ void main() {
     test('anthropic merges consecutive same-role messages so roles alternate', () {
       final messages = [
         ChatMessage(id: 'u1', role: MessageRole.user, content: 'first question', createdAt: DateTime(2025)),
-        ChatMessage(id: 'c1', role: MessageRole.assistant, content: 'partial', createdAt: DateTime(2025), status: MessageStatus.canceled),
+        ChatMessage(
+            id: 'c1',
+            role: MessageRole.assistant,
+            content: 'partial',
+            createdAt: DateTime(2025),
+            status: MessageStatus.canceled),
         ChatMessage(id: 'u2', role: MessageRole.user, content: 'second question', createdAt: DateTime(2025)),
       ];
       final body = api.bodyForTest(_provider(ProviderProtocol.anthropic), 'm1', messages, '', 0.4);
@@ -237,9 +305,15 @@ void main() {
     });
 
     test('openai image attachment becomes image_url data part', () async {
-      final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}pixel.png')..writeAsBytesSync([1, 2, 3]);
+      final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}pixel.png')
+        ..writeAsBytesSync(img.encodePng(img.Image(width: 4, height: 4, numChannels: 4)));
       final messages = [
-        ChatMessage(id: 'u1', role: MessageRole.user, content: 'what is this?', createdAt: DateTime(2025), attachments: [MessageAttachment(name: 'pixel.png', mimeType: 'image/png', isImage: true, path: file.path)]),
+        ChatMessage(
+            id: 'u1',
+            role: MessageRole.user,
+            content: 'what is this?',
+            createdAt: DateTime(2025),
+            attachments: [MessageAttachment(name: 'pixel.png', mimeType: 'image/png', isImage: true, path: file.path)]),
       ];
       final provider = _provider(ProviderProtocol.openAiCompatible);
       final prepared = await api.prepareForTest(messages, provider: provider);
@@ -255,7 +329,9 @@ void main() {
       final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}main.dart')
         ..writeAsStringSync('void main() {}');
       final messages = [
-        ChatMessage(id: 'u1', role: MessageRole.user, content: 'review this', createdAt: DateTime(2025), attachments: [MessageAttachment(name: 'main.dart', mimeType: 'text/plain', isImage: false, path: file.path)]),
+        ChatMessage(id: 'u1', role: MessageRole.user, content: 'review this', createdAt: DateTime(2025), attachments: [
+          MessageAttachment(name: 'main.dart', mimeType: 'text/plain', isImage: false, path: file.path)
+        ]),
       ];
       final provider = _provider(ProviderProtocol.openAiCompatible);
       final prepared = await api.prepareForTest(messages, provider: provider);
@@ -270,7 +346,9 @@ void main() {
       final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}notes.txt')
         ..writeAsStringSync('hello from a note');
       final messages = [
-        ChatMessage(id: 'u1', role: MessageRole.user, content: 'summarize', createdAt: DateTime(2025), attachments: [MessageAttachment(name: 'notes.txt', mimeType: 'text/plain', isImage: false, path: file.path)]),
+        ChatMessage(id: 'u1', role: MessageRole.user, content: 'summarize', createdAt: DateTime(2025), attachments: [
+          MessageAttachment(name: 'notes.txt', mimeType: 'text/plain', isImage: false, path: file.path)
+        ]),
       ];
       final provider = _provider(ProviderProtocol.anthropic);
       final prepared = await api.prepareForTest(messages, provider: provider);
@@ -280,9 +358,12 @@ void main() {
     });
 
     test('openai document attachment becomes file part', () async {
-      final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}notes.pdf')..writeAsStringSync('%PDF-1.4\n%%EOF');
+      final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}notes.pdf')
+        ..writeAsStringSync('%PDF-1.4\n%%EOF');
       final messages = [
-        ChatMessage(id: 'u1', role: MessageRole.user, content: '', createdAt: DateTime(2025), attachments: [MessageAttachment(name: 'notes.pdf', mimeType: 'application/pdf', isImage: false, path: file.path)]),
+        ChatMessage(id: 'u1', role: MessageRole.user, content: '', createdAt: DateTime(2025), attachments: [
+          MessageAttachment(name: 'notes.pdf', mimeType: 'application/pdf', isImage: false, path: file.path)
+        ]),
       ];
       final provider = _provider(ProviderProtocol.openAiCompatible);
       final prepared = await api.prepareForTest(messages, provider: provider);
@@ -293,9 +374,15 @@ void main() {
     });
 
     test('anthropic image attachment becomes base64 image source block', () async {
-      final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}cat.jpg')..writeAsBytesSync([7]);
+      final file = File('${Directory.systemTemp.createTempSync('att').path}${Platform.pathSeparator}cat.jpg')
+        ..writeAsBytesSync(img.encodeJpg(img.Image(width: 4, height: 4)));
       final messages = [
-        ChatMessage(id: 'u1', role: MessageRole.user, content: 'look', createdAt: DateTime(2025), attachments: [MessageAttachment(name: 'cat.jpg', mimeType: 'image/jpeg', isImage: true, path: file.path)]),
+        ChatMessage(
+            id: 'u1',
+            role: MessageRole.user,
+            content: 'look',
+            createdAt: DateTime(2025),
+            attachments: [MessageAttachment(name: 'cat.jpg', mimeType: 'image/jpeg', isImage: true, path: file.path)]),
       ];
       final provider = _provider(ProviderProtocol.anthropic);
       final prepared = await api.prepareForTest(messages, provider: provider);
@@ -308,7 +395,9 @@ void main() {
 
     test('missing attachment files are surfaced as a placeholder, not dropped', () async {
       final messages = [
-        ChatMessage(id: 'u1', role: MessageRole.user, content: 'hello', createdAt: DateTime(2025), attachments: [MessageAttachment(name: 'gone.png', mimeType: 'image/png', isImage: true, path: 'Z:/definitely/missing.png')]),
+        ChatMessage(id: 'u1', role: MessageRole.user, content: 'hello', createdAt: DateTime(2025), attachments: [
+          MessageAttachment(name: 'gone.png', mimeType: 'image/png', isImage: true, path: 'Z:/definitely/missing.png')
+        ]),
       ];
       final provider = _provider(ProviderProtocol.openAiCompatible);
       final prepared = await api.prepareForTest(messages, provider: provider);
@@ -323,7 +412,8 @@ void main() {
     });
 
     test('history is trimmed to fit a configured context window, newest kept', () {
-      ChatMessage message(String id, String text) => ChatMessage(id: id, role: MessageRole.user, content: text, createdAt: DateTime(2025));
+      ChatMessage message(String id, String text) =>
+          ChatMessage(id: id, role: MessageRole.user, content: text, createdAt: DateTime(2025));
       final messages = [
         message('u1', 'q' * 20000),
         message('u2', 'q' * 20000),
@@ -359,8 +449,14 @@ void main() {
       final file = await File('${dir.path}/$name').writeAsBytes(bytes);
       final provider = _provider(protocol);
       final messages = await api.prepareForTest([
-        ChatMessage(id: 'office', role: MessageRole.user, content: 'summarize', createdAt: DateTime(2026),
-            attachments: [MessageAttachment(name: name, mimeType: 'application/octet-stream', isImage: false, path: file.path)]),
+        ChatMessage(
+            id: 'office',
+            role: MessageRole.user,
+            content: 'summarize',
+            createdAt: DateTime(2026),
+            attachments: [
+              MessageAttachment(name: name, mimeType: 'application/octet-stream', isImage: false, path: file.path)
+            ]),
       ], provider: provider);
       return _chatMessages(api.bodyForTest(provider, 'm1', messages, '', 0)).last['content'].last;
     }
@@ -376,15 +472,18 @@ void main() {
     }
 
     test('spreadsheets resolve shared strings and preserve cell coordinates', () async {
-      final zip = Archive()..addFile(ArchiveFile.string('xl/sharedStrings.xml','<sst><si><t>Votes</t></si></sst>'))
-        ..addFile(ArchiveFile.string('xl/worksheets/sheet1.xml','<worksheet><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>37</v></c></row></worksheet>'));
+      final zip = Archive()
+        ..addFile(ArchiveFile.string('xl/sharedStrings.xml', '<sst><si><t>Votes</t></si></sst>'))
+        ..addFile(ArchiveFile.string('xl/worksheets/sheet1.xml',
+            '<worksheet><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>37</v></c></row></worksheet>'));
       final part = await content('report.xlsx', ZipEncoder().encodeBytes(zip), ProviderProtocol.openAiCompatible);
       expect(part['text'], contains('A1 Votes\nB1 37'));
     });
 
     test('presentations send slide text in numeric slide order', () async {
-      final zip = Archive()..addFile(ArchiveFile.string('ppt/slides/slide10.xml','<slide><p><t>last</t></p></slide>'))
-        ..addFile(ArchiveFile.string('ppt/slides/slide2.xml','<slide><p><t>first</t></p></slide>'));
+      final zip = Archive()
+        ..addFile(ArchiveFile.string('ppt/slides/slide10.xml', '<slide><p><t>last</t></p></slide>'))
+        ..addFile(ArchiveFile.string('ppt/slides/slide2.xml', '<slide><p><t>first</t></p></slide>'));
       final part = await content('brief.pptx', ZipEncoder().encodeBytes(zip), ProviderProtocol.anthropic);
       expect(part['text'], contains('first\nlast'));
     });
@@ -416,7 +515,9 @@ void main() {
             role: MessageRole.user,
             content: 'summarize this',
             createdAt: DateTime(2025),
-            attachments: [MessageAttachment(name: 'report.pdf', mimeType: 'application/pdf', isImage: false, path: file.path)],
+            attachments: [
+              MessageAttachment(name: 'report.pdf', mimeType: 'application/pdf', isImage: false, path: file.path)
+            ],
           ),
         ];
 
@@ -453,29 +554,31 @@ void main() {
   });
 
   group('error body mapping', () {
-    test('openai 401 shape surfaces provider message', () {
-      final message = api.errorBodyForTest('{"error":{"message":"Incorrect API key","type":"invalid_request_error"}}', 401);
-      expect(message, contains('Incorrect API key'));
+    test('openai 401 keeps status and hides provider text', () {
+      final message =
+          api.errorBodyForTest('{"error":{"message":"Incorrect API key","type":"invalid_request_error"}}', 401);
+      expect(message, isNot(contains('Incorrect API key')));
       expect(message, contains('401'));
     });
 
     test('api keys inside provider errors are redacted', () {
       final message = api.errorBodyForTest('{"error":{"message":"Invalid key sk-abcd1234efgh5678 supplied"}}', 401);
-      expect(message, contains('sk-***'));
+      expect(message, isNot(contains('sk-***')));
       expect(message, isNot(contains('abcd1234efgh5678')));
     });
 
     test('other key formats are redacted too', () {
       final groq = api.errorBodyForTest('{"error":{"message":"bad gsk_0123456789abcdef key"}}', 401);
-      expect(groq, contains('gsk_***'));
+      expect(groq, isNot(contains('gsk_***')));
       expect(groq, isNot(contains('0123456789abcdef')));
       final google = api.errorBodyForTest('{"error":{"message":"AIza0123456789abcdefghij rejected"}}', 401);
-      expect(google, contains('AIza***'));
+      expect(google, isNot(contains('AIza***')));
       expect(google, isNot(contains('0123456789abcdefghij')));
     });
 
     test('context-overflow errors get an actionable message', () {
-      final message = api.errorBodyForTest('{"error":{"message":"This model maximum context length is 4096 tokens"}}', 400);
+      final message =
+          api.errorBodyForTest('{"error":{"message":"This model maximum context length is 4096 tokens"}}', 400);
       expect(message, contains('Context window limit'));
       expect(message, contains('Providers → Edit'));
     });
@@ -486,9 +589,10 @@ void main() {
       expect(api.errorBodyForTest('{}', 404), contains('Not found'));
     });
 
-    test('anthropic 401 shape surfaces provider message', () {
-      final message = api.errorBodyForTest('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}', 401);
-      expect(message, contains('invalid x-api-key'));
+    test('anthropic 401 keeps status and hides provider text', () {
+      final message = api.errorBodyForTest(
+          '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}', 401);
+      expect(message, isNot(contains('invalid x-api-key')));
       expect(message, contains('401'));
     });
 

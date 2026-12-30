@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/provider_config.dart';
@@ -11,46 +12,49 @@ class ProviderScreen extends StatelessWidget {
   final AppController controller;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Providers')),
-        body: AnimatedBuilder(
-          animation: controller,
-          builder: (context, _) => ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Card(
-                child: Padding(
-                  padding: EdgeInsets.all(14),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Icon(Icons.lock_outline, size: 20, color: AppPalette.of(context).onSurface),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'API keys are kept in secure device storage. Conversations and provider settings are stored locally on this device.',
-                        style: TextStyle(fontSize: 13, color: AppPalette.of(context).muted, height: 1.45),
+  Widget build(BuildContext context) => AppBackdrop(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(title: const Text('Providers')),
+          body: AnimatedBuilder(
+            animation: controller,
+            builder: (context, _) => ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                SurfacePanel(
+                  child: Padding(
+                    padding: EdgeInsets.all(14),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Icon(Icons.lock_outline, size: 20, color: AppPalette.of(context).onSurface),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'API keys are kept in secure device storage. Conversations and provider settings are stored locally on this device.',
+                          style: TextStyle(fontSize: 13, color: AppPalette.of(context).muted, height: 1.45),
+                        ),
                       ),
-                    ),
-                  ]),
-                ),
-              ),
-              const SizedBox(height: 14),
-              if (controller.providers.isEmpty)
-                Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Center(
-                    child: Text('No providers yet. Add an API-compatible endpoint to begin.',
-                        textAlign: TextAlign.center, style: TextStyle(color: AppPalette.of(context).muted)),
+                    ]),
                   ),
                 ),
-              for (final provider in controller.providers)
-                _ProviderCard(key: ValueKey(provider.id), controller: controller, provider: provider),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: controller.sending ? null : () => _edit(context),
-                icon: const Icon(Icons.add, size: 20),
-                label: const Text('Add provider'),
-              ),
-            ],
+                const SizedBox(height: 14),
+                if (controller.providers.isEmpty)
+                  Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(
+                      child: Text('No providers yet. Add an API-compatible endpoint to begin.',
+                          textAlign: TextAlign.center, style: TextStyle(color: AppPalette.of(context).muted)),
+                    ),
+                  ),
+                for (final provider in controller.providers)
+                  _ProviderCard(key: ValueKey(provider.id), controller: controller, provider: provider),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: controller.sending ? null : () => _edit(context),
+                  icon: const Icon(Icons.add, size: 20),
+                  label: const Text('Add provider'),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -70,7 +74,7 @@ class _ProviderCard extends StatelessWidget {
   final ProviderConfig provider;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => SurfacePanel(
         margin: const EdgeInsets.only(bottom: 10),
         child: ListTile(
           isThreeLine: true,
@@ -83,8 +87,8 @@ class _ProviderCard extends StatelessWidget {
           subtitle: Text(
             '${provider.protocol == ProviderProtocol.anthropic ? 'Anthropic native' : 'OpenAI-compatible'}'
             '${provider.contextWindow != null ? ' · window ${_compact(provider.contextWindow!)}' : ''}'
-            ' · ${provider.models.length} saved model(s)\n${provider.baseUrl}',
-            maxLines: 2,
+            ' · ${provider.models.length} ${provider.models.length == 1 ? 'model' : 'models'}\n${Uri.tryParse(provider.baseUrl.contains('://') ? provider.baseUrl : 'https://${provider.baseUrl}')?.host ?? 'Invalid address'}',
+            maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: AppPalette.of(context).muted, fontSize: 12),
           ),
@@ -133,7 +137,11 @@ class _ProviderCard extends StatelessWidget {
       messenger.showSnackBar(SnackBar(content: Text('Found ${models.length} model(s).')));
     } catch (error) {
       messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(SnackBar(content: Text(error.toString()), duration: const Duration(seconds: 5)));
+      messenger.showSnackBar(SnackBar(
+          content: Text(error is EndpointException
+              ? error.message
+              : 'Provider operation failed. Check the address and credentials.'),
+          duration: const Duration(seconds: 5)));
     }
   }
 
@@ -226,10 +234,15 @@ class _ProviderFormState extends State<_ProviderForm> {
                 initialValue: _protocol,
                 decoration: const InputDecoration(labelText: 'Protocol'),
                 items: const [
-                  DropdownMenuItem(value: ProviderProtocol.openAiCompatible, child: Text('OpenAI-compatible (chat/completions)')),
+                  DropdownMenuItem(
+                      value: ProviderProtocol.openAiCompatible, child: Text('OpenAI-compatible (chat/completions)')),
                   DropdownMenuItem(value: ProviderProtocol.anthropic, child: Text('Anthropic native (messages)')),
                 ],
-                onChanged: _saving ? null : (value) { if (value != null) setState(() => _protocol = value); },
+                onChanged: _saving
+                    ? null
+                    : (value) {
+                        if (value != null) setState(() => _protocol = value);
+                      },
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -249,18 +262,19 @@ class _ProviderFormState extends State<_ProviderForm> {
               TextFormField(
                 controller: _models,
                 decoration: const InputDecoration(labelText: 'Manual models', hintText: 'model-id-one, model-id-two'),
-                maxLines: 2,
+                maxLines: 3,
                 autocorrect: false,
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _insecure,
-                onChanged: _saving ? null : (value) => setState(() => _insecure = value),
-                title: const Text('Allow insecure HTTP', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-                subtitle: Text('Only use for trusted local development endpoints.',
-                    style: TextStyle(color: AppPalette.of(context).muted, fontSize: 12)),
-                secondary: Icon(Icons.warning_amber_rounded, color: AppPalette.of(context).warning),
-              ),
+              if (kDebugMode)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _insecure,
+                  onChanged: _saving ? null : (value) => setState(() => _insecure = value),
+                  title: const Text('Allow insecure HTTP', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+                  subtitle: Text('Debug only. Loopback addresses only.',
+                      style: TextStyle(color: AppPalette.of(context).muted, fontSize: 12)),
+                  secondary: Icon(Icons.warning_amber_rounded, color: AppPalette.of(context).warning),
+                ),
               const SizedBox(height: 4),
               TextButton.icon(
                 onPressed: () => setState(() => _showAdvanced = !_showAdvanced),
@@ -303,7 +317,7 @@ class _ProviderFormState extends State<_ProviderForm> {
   String? _validateUrl(String? value) {
     if (value == null || value.trim().isEmpty) return 'Required';
     try {
-      EndpointUtils.parseBase(value, allowInsecureHttp: _insecure);
+      EndpointUtils.validate(value, allowInsecureHttp: _insecure);
       return null;
     } on EndpointException catch (error) {
       return error.message;
@@ -327,12 +341,8 @@ class _ProviderFormState extends State<_ProviderForm> {
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
     try {
-      final models = _models.text
-          .split(',')
-          .map((model) => model.trim())
-          .where((model) => model.isNotEmpty)
-          .toSet()
-          .toList();
+      final models =
+          _models.text.split(',').map((model) => model.trim()).where((model) => model.isNotEmpty).toSet().toList();
       final maxTokens = int.tryParse(_maxTokens.text.trim());
       final window = int.tryParse(_contextWindow.text.trim());
       await widget.controller.addOrEditProvider(
@@ -348,7 +358,10 @@ class _ProviderFormState extends State<_ProviderForm> {
       );
       if (mounted && ModalRoute.of(context)?.isCurrent == true) navigator.pop();
     } catch (error) {
-      messenger.showSnackBar(SnackBar(content: Text(error.toString())));
+      messenger.showSnackBar(SnackBar(
+          content: Text(error is EndpointException
+              ? error.message
+              : 'Provider operation failed. Check the address and credentials.')));
       if (mounted) setState(() => _saving = false);
     }
   }

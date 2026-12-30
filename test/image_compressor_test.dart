@@ -37,9 +37,9 @@ void main() {
       final source = await _writeNoisyPng(directory, 3200, 2400);
       expect(source.lengthSync(), greaterThan(_budgetLimit));
 
-      final result = await ImageCompressor.compressForChat(source);
+      final result = await ImageCompressor.sanitize(source.readAsBytesSync());
       expect(result, isNotNull);
-      expect(ImageCompressor.looksLikeJpeg(result!), isTrue);
+      expect(ImageCompressor.looksLikeJpeg(result), isTrue);
       expect(result.length, lessThan(source.lengthSync()));
       expect(result.length, lessThan(_budgetLimit), reason: 'base64 (~1.6 MB request share) must fit a 4 MB request');
 
@@ -49,29 +49,43 @@ void main() {
       expect(decoded.height, lessThanOrEqualTo(1568));
     });
 
-    test('small images are left untouched', () async {
+    test('small images are re-encoded', () async {
       final path = '${directory.path}${Platform.pathSeparator}tiny.png';
       final tiny = File(path);
       await tiny.writeAsBytes(img.encodePng(img.Image(width: 40, height: 40)), flush: true);
-      expect(await ImageCompressor.compressForChat(tiny), isNull);
+      expect(await ImageCompressor.sanitize(tiny.readAsBytesSync()), isNotEmpty);
     });
 
-    test('undecodable files are left untouched so the original is sent', () async {
+    test('undecodable files fail closed', () async {
       final path = '${directory.path}${Platform.pathSeparator}photo.heic';
       final fake = File(path);
-      final bytes = <int>[0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, ...List.filled(800 * 1024, 0x41)];
+      final bytes = <int>[
+        0x00,
+        0x00,
+        0x00,
+        0x18,
+        0x66,
+        0x74,
+        0x79,
+        0x70,
+        0x68,
+        0x65,
+        0x69,
+        0x63,
+        ...List.filled(800 * 1024, 0x41)
+      ];
       await fake.writeAsBytes(bytes, flush: true);
-      expect(await ImageCompressor.compressForChat(fake), isNull);
+      await expectLater(ImageCompressor.sanitize(fake.readAsBytesSync()), throwsA(anything));
     });
 
     test('a parallel batch all complete through the concurrency queue', () async {
       final source = await _writeNoisyPng(directory, 1600, 1200);
       final results = await Future.wait([
-        for (var i = 0; i < 5; i++) ImageCompressor.compressForChat(source),
+        for (var i = 0; i < 5; i++) ImageCompressor.sanitize(source.readAsBytesSync()),
       ]);
       for (final result in results) {
         expect(result, isNotNull);
-        expect(ImageCompressor.looksLikeJpeg(result!), isTrue);
+        expect(ImageCompressor.looksLikeJpeg(result), isTrue);
         expect(result.length, lessThan(source.lengthSync()));
       }
     });

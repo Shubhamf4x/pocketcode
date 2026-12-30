@@ -1,12 +1,13 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
-import 'package:file_selector/file_selector.dart';
+import 'package:http/http.dart' as http;
+import 'package:markdown/markdown.dart' as md;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:path_provider/path_provider.dart';
+import '../models/provider_config.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../models/chat_message.dart';
@@ -26,21 +27,26 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+        onDrawerChanged: (open) {
+          if (open) _ComposerState.stopVoice();
+        },
         drawer: _ConversationDrawer(controller: controller),
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= AppMetrics.wideLayoutBreakpoint;
-              return Row(children: [
-                if (wide)
-                  SizedBox(
-                    width: AppMetrics.sidebarWidth,
-                    child: _ConversationPanel(controller: controller, showHeader: true),
-                  ),
-                if (wide) Container(width: 1, color: AppPalette.of(context).border),
-                Expanded(child: _ChatPanel(controller: controller, showMenuButton: !wide)),
-              ]);
-            },
+        body: AppBackdrop(
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= AppMetrics.wideLayoutBreakpoint;
+                return Row(children: [
+                  if (wide)
+                    SizedBox(
+                      width: AppMetrics.sidebarWidth,
+                      child: _ConversationPanel(controller: controller, showHeader: true),
+                    ),
+                  if (wide) Container(width: 1, color: AppPalette.of(context).border),
+                  Expanded(child: _ChatPanel(controller: controller, showMenuButton: !wide)),
+                ]);
+              },
+            ),
           ),
         ),
       );
@@ -54,11 +60,12 @@ class _ConversationDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Drawer(
         width: 300,
-        child: SafeArea(child: _ConversationPanel(controller: controller, closeOnTap: true, showHeader: true)),
+        child: AppBackdrop(
+            child: SafeArea(child: _ConversationPanel(controller: controller, closeOnTap: true, showHeader: true))),
       );
 }
 
-class _ConversationPanel extends StatelessWidget {
+class _ConversationPanel extends StatefulWidget {
   const _ConversationPanel({
     required this.controller,
     this.closeOnTap = false,
@@ -68,13 +75,22 @@ class _ConversationPanel extends StatelessWidget {
   final AppController controller;
   final bool closeOnTap;
   final bool showHeader;
+  @override
+  State<_ConversationPanel> createState() => _ConversationPanelState();
+}
+
+class _ConversationPanelState extends State<_ConversationPanel> {
+  String query = '';
+  AppController get controller => widget.controller;
+  bool get showHeader => widget.showHeader;
+  bool get closeOnTap => widget.closeOnTap;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
         animation: controller,
-        builder: (context, _) => ColoredBox(
-          color: AppPalette.of(context).sidebar,
-          child: Column(
+        builder: (context, _) {
+          final chats = controller.conversations.where((c) => c.title.toLowerCase().contains(query)).toList();
+          return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
@@ -83,38 +99,50 @@ class _ConversationPanel extends StatelessWidget {
                   Icon(Icons.code_rounded, size: 22, color: AppPalette.of(context).onSurface),
                   const SizedBox(width: 8),
                   const Expanded(
-                    child: Text('PocketCode', style: TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.title)),
+                    child: Text('PocketCode',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.title)),
                   ),
-                  IconButton(
+                  RoundControl(
                     tooltip: 'New conversation',
                     onPressed: controller.sending ? null : () => _newConversation(context),
-                    icon: const Icon(Icons.edit_square, size: 20),
+                    icon: const Icon(Icons.edit_square, size: 18),
                   ),
-                  IconButton(
+                  const SizedBox(width: 6),
+                  RoundControl(
                     tooltip: controller.darkMode ? 'Switch to light mode' : 'Switch to dark mode',
                     onPressed: controller.toggleTheme,
                     icon: Icon(controller.darkMode ? Icons.light_mode_outlined : Icons.dark_mode_outlined, size: 20),
                   ),
                 ]),
               ),
-              Container(height: 1, color: AppPalette.of(context).border),
+              Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: Divider(color: AppPalette.of(context).border)),
+              if (controller.conversations.isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: TextField(
+                        decoration: const InputDecoration(hintText: 'Search chats', prefixIcon: Icon(Icons.search)),
+                        onChanged: (v) => setState(() => query = v.trim().toLowerCase()))),
               Expanded(
-                child: controller.conversations.isEmpty
+                child: chats.isEmpty
                     ? Center(
                         child: Padding(
                           padding: EdgeInsets.all(20),
                           child: Text(
-                            'Start a conversation to see it here.',
+                            query.isEmpty ? 'Start a conversation to see it here.' : 'No matching chats.',
                             style: TextStyle(color: AppPalette.of(context).muted),
                           ),
                         ),
                       )
                     : ListView.builder(
                         primary: false,
-                        itemCount: controller.conversations.length,
-                        padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                        itemCount: chats.length,
+                        padding: const EdgeInsets.all(12),
                         itemBuilder: (context, index) {
-                          final conversation = controller.conversations[index];
+                          final conversation = chats[index];
                           final selected = conversation.id == controller.activeConversationId;
                           return _ConversationTile(
                             key: ValueKey(conversation.id),
@@ -126,9 +154,11 @@ class _ConversationPanel extends StatelessWidget {
                         },
                       ),
               ),
-              Container(height: 1, color: AppPalette.of(context).border),
               Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: Divider(color: AppPalette.of(context).border)),
+              Padding(
+                padding: const EdgeInsets.all(12),
                 child: Column(children: [
                   ListTile(
                     onTap: () => _openSettings(context),
@@ -143,8 +173,8 @@ class _ConversationPanel extends StatelessWidget {
                 ]),
               ),
             ],
-          ),
-        ),
+          );
+        },
       );
 
   Future<void> _newConversation(BuildContext context) async {
@@ -182,7 +212,9 @@ class _ConversationTile extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 1),
         child: Material(
-          color: selected ? AppPalette.of(context).background : Colors.transparent,
+          color: selected ? AppPalette.of(context).panel : Colors.transparent,
+          elevation: selected ? 3 : 0,
+          shadowColor: const Color(0x55000000),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: selected ? BorderSide(color: AppPalette.of(context).border) : BorderSide.none,
@@ -287,8 +319,7 @@ class _ChatPanel extends StatefulWidget {
 
 class _ChatPanelState extends State<_ChatPanel> {
   final _drafts = <String?, TextEditingController>{};
-  TextEditingController get _input =>
-      _drafts.putIfAbsent(controller.activeConversationId, TextEditingController.new);
+  TextEditingController get _input => _drafts.putIfAbsent(controller.activeConversationId, TextEditingController.new);
   String? _visibleChat;
   int _chatCount = 0;
 
@@ -301,6 +332,7 @@ class _ChatPanelState extends State<_ChatPanel> {
   @override
   void initState() {
     super.initState();
+    controller.confirmHistory = _confirm;
     _visibleChat = controller.activeConversationId;
     controller.addListener(_onControllerChanged);
     _scroll.addListener(_onScroll);
@@ -308,6 +340,7 @@ class _ChatPanelState extends State<_ChatPanel> {
 
   @override
   void dispose() {
+    if (controller.confirmHistory == _confirm) controller.confirmHistory = null;
     controller.removeListener(_onControllerChanged);
     _scroll.removeListener(_onScroll);
     for (final draft in _drafts.values) {
@@ -315,6 +348,24 @@ class _ChatPanelState extends State<_ChatPanel> {
     }
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<bool> _confirm(ProviderConfig p, bool files) async {
+    final host = Uri.tryParse(p.baseUrl.contains('://') ? p.baseUrl : 'https://${p.baseUrl}')?.authority;
+    final choice = await showDialog<int>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Share this conversation?'),
+                content: Text(
+                    '${p.name} ($host) may receive earlier messages, instructions${files ? ", and attachments" : ""}. Only continue if you trust this destination.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                  TextButton(onPressed: () => Navigator.pop(ctx, 1), child: const Text('New chat')),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, 2), child: const Text('Share'))
+                ]));
+    if (!mounted) return false;
+    if (choice == 1) await controller.addConversation();
+    return choice == 2;
   }
 
   void _onScroll() {
@@ -326,6 +377,7 @@ class _ChatPanelState extends State<_ChatPanel> {
 
   void _onControllerChanged() {
     final selected = controller.activeConversationId;
+    if (selected != _visibleChat) _ComposerState.stopVoice();
     if (_visibleChat != selected || _chatCount != controller.conversations.length) {
       final chatIds = controller.conversations.map((chat) => chat.id).toSet();
       setState(() {
@@ -362,38 +414,47 @@ class _ChatPanelState extends State<_ChatPanel> {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-      builder: (context, constraints) => Column(children: [
-        _TopBar(controller: controller, showMenuButton: widget.showMenuButton),
-        Expanded(child: AnimatedBuilder(animation: controller, builder: _buildMessagesArea)),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.bottomCenter,
-          child: AnimatedBuilder(animation: controller, builder: _buildErrorBar),
-        ),
-        ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: (constraints.maxHeight - 48).clamp(0.0, double.infinity) * 0.7),
-          child: SingleChildScrollView(reverse: true, child: _buildDrafts()),
-        ),
-      ]),
-    );
+        builder: (context, constraints) => Column(children: [
+          _TopBar(controller: controller, showMenuButton: widget.showMenuButton),
+          Expanded(child: AnimatedBuilder(animation: controller, builder: _buildMessagesArea)),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.bottomCenter,
+            child: AnimatedBuilder(animation: controller, builder: _buildErrorBar),
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: (constraints.maxHeight - 68).clamp(0.0, double.infinity) * 0.7),
+            child: SingleChildScrollView(reverse: true, child: _buildDrafts()),
+          ),
+        ]),
+      );
 
   Widget _buildDrafts() {
     _drafts.putIfAbsent(controller.activeConversationId, TextEditingController.new);
-    return Stack(children: [
-      for (final entry in _drafts.entries)
-        Offstage(
-          key: ObjectKey(entry.value),
-          offstage: entry.key != controller.activeConversationId,
-          child: TickerMode(
-            enabled: entry.key == controller.activeConversationId,
-            child: ExcludeFocus(
-              excluding: entry.key != controller.activeConversationId,
-              child: _Composer(key: GlobalObjectKey<_ComposerState>(entry.value),
-                  controller: controller, input: entry.value, chatId: entry.key),
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      AnimatedBuilder(
+          animation: controller,
+          builder: (_, __) =>
+              controller.followingUp ? const Text('Sending an additional provider request…') : const SizedBox.shrink()),
+      Stack(children: [
+        for (final entry in _drafts.entries)
+          Offstage(
+            key: ObjectKey(entry.value),
+            offstage: entry.key != controller.activeConversationId,
+            child: TickerMode(
+              enabled: entry.key == controller.activeConversationId,
+              child: ExcludeFocus(
+                excluding: entry.key != controller.activeConversationId,
+                child: _Composer(
+                    key: GlobalObjectKey<_ComposerState>(entry.value),
+                    controller: controller,
+                    input: entry.value,
+                    chatId: entry.key),
+              ),
             ),
           ),
-        ),
+      ])
     ]);
   }
 
@@ -419,12 +480,15 @@ class _ChatPanelState extends State<_ChatPanel> {
 
   Widget _buildErrorBar(BuildContext context, _) {
     if (controller.storageError case final String error) {
-      return _ErrorBar(message: error, onDismiss: controller.clearStorageError,
+      return _ErrorBar(
+          message: error,
+          onDismiss: controller.clearStorageError,
           onRetry: controller.hasPendingSaves ? controller.retryStorage : null);
     }
     final error = controller.errorMessage;
     if (error == null) return const SizedBox(width: double.infinity);
-    return _ErrorBar(message: error, onDismiss: controller.clearError, onRetry: controller.sending ? null : controller.retryLast);
+    return _ErrorBar(
+        message: error, onDismiss: controller.clearError, onRetry: controller.sending ? null : controller.retryLast);
   }
 }
 
@@ -439,30 +503,31 @@ class _TopBar extends StatelessWidget {
         animation: controller,
         builder: (context, _) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(6, 6, 6, 2),
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
             child: Row(children: [
               if (showMenuButton)
-                IconButton(
+                RoundControl(
                   tooltip: 'Conversations',
                   onPressed: () => Scaffold.of(context).openDrawer(),
-                  icon: const Icon(Icons.menu_rounded, size: 24),
+                  icon: const Icon(Icons.menu_rounded, size: 21),
                 ),
               Expanded(
                 child: Center(
                   child: _ModelPickerPill(controller: controller, enabled: !controller.sending),
                 ),
               ),
-              IconButton(
+              RoundControl(
                 tooltip: 'New conversation',
                 onPressed: controller.sending ? null : () => controller.addConversation(),
-                icon: const Icon(Icons.edit_square, size: 21),
+                icon: const Icon(Icons.edit_square, size: 18),
               ),
-              IconButton(
+              const SizedBox(width: 8),
+              RoundControl(
                 tooltip: 'Conversation settings',
                 onPressed: controller.sending || controller.activeConversation == null
                     ? null
                     : () => _showConversationSettings(context),
-                icon: const Icon(Icons.tune_rounded, size: 22),
+                icon: const Icon(Icons.tune_rounded, size: 19),
               ),
             ]),
           );
@@ -548,9 +613,9 @@ class _ModelPickerPill extends StatelessWidget {
               child: Text(
                 provider == null
                     ? 'No provider'
-                    : (model == null || model.isEmpty ? provider.name : model),
+                    : (model == null || model.isEmpty ? provider.name : '$model · ${provider.name}'),
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15.5),
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5, letterSpacing: .2),
               ),
             ),
             const SizedBox(width: 4),
@@ -628,7 +693,8 @@ class _ModelPickerSheet extends StatelessWidget {
                   title: const Text('Manage providers'),
                   onTap: () {
                     Navigator.pop(context);
-                    Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProviderScreen(controller: controller)));
+                    Navigator.of(context)
+                        .push(MaterialPageRoute(builder: (_) => ProviderScreen(controller: controller)));
                   },
                 ),
               ],
@@ -679,8 +745,7 @@ class _MessageList extends StatelessWidget {
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         itemBuilder: (context, index) {
           final message = conversation.messages[index];
-          final isFirstOfRole =
-              index == 0 || conversation.messages[index - 1].role != message.role;
+          final isFirstOfRole = index == 0 || conversation.messages[index - 1].role != message.role;
           return _MessageBubble(
             key: ValueKey(message.id),
             message: message,
@@ -728,10 +793,7 @@ class _MessageBubble extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: AppMetrics.userBubbleMaxWidth),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
       margin: const EdgeInsets.only(left: 64),
-      decoration: BoxDecoration(
-        color: AppPalette.of(context).subtle,
-        borderRadius: BorderRadius.circular(AppMetrics.bubbleRadius),
-      ),
+      decoration: AppPalette.of(context).raised(radius: AppMetrics.bubbleRadius),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
@@ -991,21 +1053,7 @@ class _AttachmentView extends StatelessWidget {
     if (attachment.isImage) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(10),
-        child: Image.file(
-          File(attachment.path),
-          width: 132,
-          height: 132,
-          fit: BoxFit.cover,
-          cacheWidth: 264,
-          filterQuality: FilterQuality.low,
-          gaplessPlayback: true,
-          errorBuilder: (_, __, ___) => Container(
-            width: 132,
-            height: 132,
-            color: AppPalette.of(context).subtleStrong,
-            child: Icon(Icons.broken_image_outlined, color: AppPalette.of(context).muted),
-          ),
-        ),
+        child: _Photo(attachment.path, 132, key: ValueKey(attachment.path)),
       );
     }
     return Container(
@@ -1099,6 +1147,8 @@ class _MarkdownViewState extends State<_MarkdownView> {
     if (cached != null && _last == widget.data) return cached;
     final built = MarkdownBody(
       data: widget.data,
+      builders: {'pre': _CodeBlock()},
+      imageBuilder: (uri, _, __) => _ExternalImage(key: ValueKey(uri), uri: uri),
       softLineBreak: true,
       styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
         p: TextStyle(fontSize: 15.5, height: 1.55, color: AppPalette.of(context).onSurface),
@@ -1137,24 +1187,47 @@ class _Composer extends StatefulWidget {
 }
 
 class _ComposerState extends State<_Composer> {
-  static const _maxAttachmentBytes = 20 * 1024 * 1024;
   static const _maxAttachments = 20;
 
   final List<MessageAttachment> _attachments = <MessageAttachment>[];
-  final Map<String, Future<void>> _compressions = <String, Future<void>>{};
-  final stt.SpeechToText _speech = stt.SpeechToText();
+  static final stt.SpeechToText _speech = stt.SpeechToText();
+  static _ComposerState? _owner;
+  static int _session = 0;
+  late final AppLifecycleListener _listener;
+  static void finishVoice({bool error = false}) {
+    final owner = _owner;
+    _owner = null;
+    _session++;
+    if (owner == null || !owner.mounted) return;
+    owner.setState(() => owner._listening = false);
+    if (error) owner._notify('Voice input unavailable. Check permissions and offline language settings.');
+  }
+
+  static void stopVoice() {
+    if (_owner == null) return;
+    finishVoice();
+    unawaited(_speech.cancel().catchError((_) {}));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false && _owner == this && _speech.isListening) stopVoice();
+  }
+
   bool _hasText = false;
   bool _picking = false;
   bool _listening = false;
   String _textBeforeListening = '';
 
-  bool get hasPendingFiles => _picking || _attachments.isNotEmpty || _compressions.isNotEmpty;
+  bool get hasPendingFiles => _picking || _attachments.isNotEmpty;
 
   AppController get controller => widget.controller;
 
   @override
   void initState() {
     super.initState();
+    _listener = AppLifecycleListener(onHide: stopVoice, onPause: stopVoice);
     widget.input.addListener(_onInput);
   }
 
@@ -1164,7 +1237,12 @@ class _ComposerState extends State<_Composer> {
       unawaited(_deleteQuietly(attachment.path));
     }
     widget.input.removeListener(_onInput);
-    if (_listening) unawaited(_speech.stop());
+    _listener.dispose();
+    if (_owner == this) {
+      _owner = null;
+      _session++;
+      unawaited(_speech.cancel().catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -1177,7 +1255,7 @@ class _ComposerState extends State<_Composer> {
   Widget build(BuildContext context) {
     final canSend = _hasText || _attachments.isNotEmpty;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: SafeArea(
         top: false,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1212,12 +1290,7 @@ class _ComposerState extends State<_Composer> {
 
   Future<void> _send() async {
     if (_listening) {
-      await _speech.stop();
-      if (mounted) setState(() => _listening = false);
-    }
-    if (_compressions.isNotEmpty) {
-      _notify('Preparing photos…');
-      await Future.wait(_compressions.values);
+      stopVoice();
     }
     if (!mounted) return;
     if (!controller.canAcceptMessage || _picking || widget.chatId != controller.activeConversationId) return;
@@ -1225,89 +1298,80 @@ class _ComposerState extends State<_Composer> {
       _notify('Choose a provider and model before sending.');
       return;
     }
+    if (controller.needsConsent(controller.activeConversation, controller.activeProvider!) &&
+        !await controller.approveHistory()) {
+      return;
+    }
+    if (!mounted || !controller.canAcceptMessage || widget.chatId != controller.activeConversationId) return;
     final text = widget.input.text;
     final attachments = List<MessageAttachment>.unmodifiable(_attachments);
     widget.input.clear();
     setState(() => _attachments.clear());
-    _compressions.clear();
+
     FocusScope.of(context).unfocus();
     controller.sendMessage(text, attachments: attachments);
   }
 
-  void _queueCompression(MessageAttachment attachment) {
-    if (_compressions.containsKey(attachment.path)) return;
-    final done = ImageCompressor.compressForChat(File(attachment.path)).then((compressed) async {
-      if (compressed == null) return;
-      final compressedPath = '${attachment.path}.compressed.jpg';
-      await File(compressedPath).writeAsBytes(compressed, flush: true);
-      if (!mounted) {
-        await _deleteQuietly(compressedPath);
-        return;
-      }
-      final index = _attachments.indexWhere((item) => item.path == attachment.path);
-      if (index == -1) {
-        await _deleteQuietly(compressedPath);
-        return;
-      }
-      final original = _attachments[index];
-      final dot = original.name.lastIndexOf('.');
-      final displayName = dot > 0 ? '${original.name.substring(0, dot)}.jpg' : '${original.name}.jpg';
-      setState(() {
-        _attachments[index] = MessageAttachment(
-          name: displayName,
-          mimeType: 'image/jpeg',
-          isImage: true,
-          path: compressedPath,
-        );
-      });
-      await _deleteQuietly(attachment.path);
-    }).catchError((Object _) {
-    }).whenComplete(() {
-      if (mounted) setState(() => _compressions.remove(attachment.path));
-    });
-    _compressions[attachment.path] = done;
-  }
-
   Future<void> _toggleMic() async {
     if (_listening) {
-      await _speech.stop();
-      if (mounted) setState(() => _listening = false);
+      stopVoice();
       return;
     }
     try {
+      if (_owner != null) return;
+      final token = ++_session;
+      _owner = this;
+      setState(() => _listening = true);
       final available = await _speech.initialize(
-        onStatus: (status) {
-          if ((status == 'done' || status == 'notListening' || status == 'permanentError') && mounted) {
-            setState(() => _listening = false);
-          }
-        },
-        onError: (error) {
-          if (mounted) {
-            setState(() => _listening = false);
-            _notify('Voice input error: ${error.errorMsg}');
-          }
-        },
-      );
-      if (!mounted || widget.chatId != controller.activeConversationId) return;
+          onStatus: (s) {
+            if (s == 'done' || s == 'permanentError') finishVoice();
+          },
+          onError: (_) => finishVoice(error: true));
+      if (!mounted || token != _session || widget.chatId != controller.activeConversationId) return;
       if (!available) {
-        _notify('Voice input is not available on this device.');
+        finishVoice(error: true);
+        return;
+      }
+      final local = await const MethodChannel('pocketcode/documents').invokeMethod<bool>('offline') ?? false;
+      if (!mounted || token != _session) return;
+      if (!local) {
+        final agreed = await showDialog<bool>(
+            context: context,
+            builder: (c) => AlertDialog(
+                    title: const Text('Use system dictation?'),
+                    content: const Text(
+                        'On-device recognition is unavailable. Your speech service may send audio to its servers.'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                      FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Continue'))
+                    ]));
+        if (!mounted || token != _session) return;
+        if (agreed != true) {
+          finishVoice();
+          return;
+        }
+      } else {
+        _notify('Using on-device dictation.');
+      }
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        stopVoice();
         return;
       }
       _textBeforeListening = widget.input.text;
       await _speech.listen(
+        listenOptions: stt.SpeechListenOptions(onDevice: local),
         onResult: (result) {
-          if (!mounted || widget.chatId != controller.activeConversationId) return;
+          if (!mounted || token != _session || widget.chatId != controller.activeConversationId) return;
           final base = _textBeforeListening.trim();
           final dictation = result.recognizedWords.trim();
           final combined = base.isEmpty ? dictation : (dictation.isEmpty ? base : '$base $dictation');
           widget.input.text = combined;
           widget.input.selection = TextSelection.collapsed(offset: combined.length);
-          if (result.finalResult && mounted) setState(() => _listening = false);
+          if (result.finalResult) finishVoice();
         },
       );
-      if (mounted) setState(() => _listening = true);
-    } catch (error) {
-      if (mounted) _notify('Could not start voice input: $error');
+    } catch (_) {
+      if (_owner == this) finishVoice(error: true);
     }
   }
 
@@ -1319,6 +1383,7 @@ class _ComposerState extends State<_Composer> {
           ListTile(
             leading: const Icon(Icons.image_outlined),
             title: const Text('Photos'),
+            subtitle: const Text('Remove metadata and use the first frame'),
             onTap: () {
               Navigator.pop(sheetContext);
               _pick(imagesOnly: true);
@@ -1332,6 +1397,14 @@ class _ComposerState extends State<_Composer> {
               _pick(imagesOnly: false);
             },
           ),
+          ListTile(
+              title: const Text('Original photos'),
+              subtitle: const Text('May share location and camera metadata'),
+              leading: const Icon(Icons.location_on_outlined),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pick(imagesOnly: true, original: true);
+              }),
           if (_attachments.isNotEmpty)
             ListTile(
               leading: const Icon(Icons.clear_all_rounded),
@@ -1349,67 +1422,50 @@ class _ComposerState extends State<_Composer> {
     );
   }
 
-  Future<void> _pick({required bool imagesOnly}) async {
+  Future<void> _pick({required bool imagesOnly, bool original = false}) async {
     if (_picking) return;
     setState(() => _picking = true);
     try {
       final remaining = _maxAttachments - _attachments.length;
-      const images = XTypeGroup(label: 'Photos', mimeTypes: ['image/*'],
-          extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic'], uniformTypeIdentifiers: ['public.image']);
-      final picked = await openFiles(acceptedTypeGroups: imagesOnly ? [images] : []);
-      for (final file in picked.take(remaining)) {
-        final attachment = await _persistAttachment(file);
-        if (attachment != null && mounted) {
-          setState(() => _attachments.add(attachment));
-          if (attachment.isImage) _queueCompression(attachment);
-        } else if (attachment != null) {
-          await _deleteQuietly(attachment.path);
+      if (remaining < 1) return;
+      const channel = MethodChannel('pocketcode/documents');
+      final count = await channel.invokeMethod<int>('pick', {'photos': imagesOnly, 'limit': remaining}) ?? 0;
+      for (int i = 0; i < count && mounted; i++) {
+        final item = await channel.invokeMapMethod<String, dynamic>('next');
+        if (item == null || !mounted) break;
+        var name = (item['name'] as String).replaceAll(RegExp(r'[/\\\x00-\x1f\u202a-\u202e]'), '_');
+        var mime = _mimeFor(name);
+        var bytes = item['data'] as Uint8List;
+        final photo = imagesOnly || mime.startsWith('image/') || item['mime']?.toString().startsWith('image/') == true;
+        if (photo && !original) {
+          bytes = await ImageCompressor.sanitize(bytes);
+          final jpg = ImageCompressor.looksLikeJpeg(bytes);
+          name = '${name.replaceFirst(RegExp(r"\.[^.]+$"), "")}.${jpg ? "jpg" : "png"}';
+          mime = jpg ? 'image/jpeg' : 'image/png';
+        } else if (photo && item['mime']?.toString().startsWith('image/') == true) {
+          mime = item['mime'] as String;
         }
+        if (!mounted) return;
+        final vault = controller.storage.files;
+        final path = await vault.store(bytes);
+        if (!mounted) {
+          await vault.owned(path).delete();
+          return;
+        }
+        setState(() => _attachments
+            .add(MessageAttachment(name: name, path: path, mimeType: mime, imagePrepared: photo, isImage: photo)));
       }
-    } catch (error) {
-      _notify('Could not attach file: $error');
+    } catch (_) {
+      if (mounted) _notify('Could not import. Check the format, 20 MB per file and 32 MB per selection.');
     } finally {
       if (mounted) setState(() => _picking = false);
     }
   }
 
-  Future<MessageAttachment?> _persistAttachment(XFile picked) async {
-    try {
-      final source = File(picked.path);
-      if (!await source.exists()) return null;
-      final size = await source.length();
-      if (size > _maxAttachmentBytes) {
-        _notify('${picked.name} is larger than 20 MB.');
-        return null;
-      }
-      if (size == 0) {
-        _notify('${picked.name} is empty.');
-        return null;
-      }
-      final supportDir = await getApplicationSupportDirectory();
-      final attachmentsDir = Directory('${supportDir.path}${Platform.pathSeparator}attachments');
-      if (!await attachmentsDir.exists()) await attachmentsDir.create(recursive: true);
-      final safeName = picked.name.replaceAll(RegExp(r'[^\w.\- ()]'), '_');
-      final destination = '${attachmentsDir.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}_$safeName';
-      await source.copy(destination);
-      final mime = _mimeFor(picked.name);
-      return MessageAttachment(
-        name: picked.name,
-        mimeType: mime,
-        isImage: mime.startsWith('image/'),
-        path: destination,
-      );
-    } catch (error) {
-      _notify('Could not attach ${picked.name}: $error');
-      return null;
-    }
-  }
-
   Future<void> _deleteQuietly(String path) async {
     try {
-      await File(path).delete();
-    } catch (_) {
-    }
+      await controller.storage.files.owned(path).delete();
+    } catch (_) {}
   }
 
   void _notify(String message) {
@@ -1423,33 +1479,22 @@ class _ComposerState extends State<_Composer> {
         if (attachment.isImage)
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
-            child: Image.file(
-              File(attachment.path),
-              width: 72,
-              height: 72,
-              fit: BoxFit.cover,
-              cacheWidth: 144,
-              filterQuality: FilterQuality.low,
-              errorBuilder: (_, __, ___) => Container(
-                width: 72,
-                height: 72,
-                color: AppPalette.of(context).subtleStrong,
-                child: Icon(Icons.broken_image_outlined, size: 18, color: AppPalette.of(context).muted),
-              ),
-            ),
+            child: _Photo(attachment.path, 72, key: ValueKey(attachment.path)),
           )
         else
           Container(
             height: 72,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             alignment: Alignment.center,
-            decoration: BoxDecoration(color: AppPalette.of(context).subtleStrong, borderRadius: BorderRadius.circular(10)),
+            decoration:
+                BoxDecoration(color: AppPalette.of(context).subtleStrong, borderRadius: BorderRadius.circular(10)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.insert_drive_file_rounded, size: 18, color: AppPalette.of(context).mutedStrong),
               const SizedBox(width: 6),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 140),
-                child: Text(attachment.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                child: Text(attachment.name,
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
               ),
             ]),
           ),
@@ -1468,19 +1513,6 @@ class _ComposerState extends State<_Composer> {
             ),
           ),
         ),
-        if (_compressions.containsKey(attachment.path))
-          const Positioned.fill(
-            child: ColoredBox(
-              color: Color(0x55000000),
-              child: Center(
-                child: SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                ),
-              ),
-            ),
-          ),
       ]);
 
   String _mimeFor(String name) {
@@ -1541,11 +1573,8 @@ class _ComposerField extends StatelessWidget {
       builder: (context, _) {
         final sending = controller.sending;
         return Container(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
-          decoration: BoxDecoration(
-            color: AppPalette.of(context).subtle,
-            borderRadius: BorderRadius.circular(AppMetrics.composerRadius),
-          ),
+          padding: const EdgeInsets.fromLTRB(5, 6, 6, 6),
+          decoration: AppPalette.of(context).raised(radius: AppMetrics.composerRadius),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -1558,7 +1587,7 @@ class _ComposerField extends StatelessWidget {
                         height: 20,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : Icon(Icons.add_circle_outline_rounded, size: 26, color: AppPalette.of(context).onSurface),
+                    : Icon(Icons.add_rounded, size: 26, color: AppPalette.of(context).onSurface),
               ),
               Expanded(
                 child: TextField(
@@ -1595,10 +1624,10 @@ class _ComposerField extends StatelessWidget {
                       child: ScaleTransition(scale: animation, child: child),
                     ),
                     child: Icon(
-                      Icons.mic_rounded,
+                      Icons.mic_none_rounded,
                       key: ValueKey(listening),
                       size: 21,
-                      color: listening ? AppPalette.of(context).onAccent : AppPalette.of(context).muted,
+                      color: listening ? AppPalette.of(context).onAccent : AppPalette.of(context).onSurface,
                     ),
                   ),
                 )
@@ -1606,7 +1635,8 @@ class _ComposerField extends StatelessWidget {
                 IconButton.filled(
                   tooltip: sending ? 'Cancel generation' : 'Send',
                   style: IconButton.styleFrom(
-                    backgroundColor: sending || canSend ? AppPalette.of(context).accent : AppPalette.of(context).subtleStrong,
+                    backgroundColor:
+                        sending || canSend ? AppPalette.of(context).accent : AppPalette.of(context).subtleStrong,
                   ),
                   onPressed: sending ? controller.cancelGeneration : (canSend && !picking ? onSend : null),
                   icon: AnimatedSwitcher(
@@ -1637,76 +1667,120 @@ class _EmptyState extends StatelessWidget {
   final void Function(String) onSuggestion;
 
   static final _suggestions = <IconData, String>{
-    Icons.psychology_alt_outlined: 'Explain a concept simply',
+    Icons.lightbulb_outline_rounded: 'Explain a concept simply',
     Icons.code_rounded: 'Help me write or fix code',
     Icons.email_outlined: 'Draft an email or message',
   };
 
   @override
-  Widget build(BuildContext context) => Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
+  Widget build(BuildContext context) {
+    final colors = AppPalette.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 72,
-                height: 72,
-                decoration: BoxDecoration(color: AppPalette.of(context).subtle, shape: BoxShape.circle),
-                child: Icon(Icons.code_rounded, size: 34, color: AppPalette.of(context).onSurface),
-              ),
-              const SizedBox(height: 20),
-              const Text('What can I help with?', style: TextStyle(fontSize: AppType.heading, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 10),
-              Text(
-                'Pick a model in the top bar, then ask anything —\nselected attachments are sent with your message.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppPalette.of(context).muted, fontSize: 14, height: 1.5),
-              ),
-              const SizedBox(height: 24),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                alignment: WrapAlignment.center,
-                children: [
-                  for (final entry in _suggestions.entries)
-                    _SuggestionChip(
-                      icon: entry.key,
-                      label: entry.value,
+              const _CodeEmblem(),
+              const SizedBox(height: 26),
+              Text('What can I help with?',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 24,
+                      height: 1.22,
+                      letterSpacing: -.7,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurface)),
+              const SizedBox(height: 9),
+              Text('Pick a model and ask anything.',
+                  textAlign: TextAlign.center, style: TextStyle(color: colors.muted, fontSize: 14, height: 1.4)),
+              const SizedBox(height: 30),
+              SurfacePanel(
+                child: Column(children: [
+                  for (final entry in _suggestions.entries) ...[
+                    if (entry.key != _suggestions.keys.first)
+                      Divider(indent: 55, endIndent: 18, color: colors.border, thickness: .6),
+                    InkWell(
                       onTap: () => onSuggestion(entry.value),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
+                        child: Row(children: [
+                          Icon(entry.key, size: 21, color: colors.mutedStrong),
+                          const SizedBox(width: 15),
+                          Expanded(
+                              child: Text(entry.value,
+                                  style:
+                                      TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500, color: colors.onSurface))),
+                          const SizedBox(width: 6),
+                          Icon(Icons.north_east_rounded, size: 16, color: colors.muted),
+                        ]),
+                      ),
                     ),
-                ],
+                  ],
+                ]),
               ),
             ],
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
-class _SuggestionChip extends StatelessWidget {
-  const _SuggestionChip({required this.icon, required this.label, required this.onTap});
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
+class _CodeEmblem extends StatelessWidget {
+  const _CodeEmblem();
 
   @override
-  Widget build(BuildContext context) => Material(
-        color: AppPalette.of(context).background,
-        shape: StadiumBorder(side: BorderSide(color: AppPalette.of(context).border)),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(40),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 18, color: AppPalette.of(context).onSurface),
-              const SizedBox(width: 8),
-              Flexible(child: Text(label, style: TextStyle(fontSize: 14, color: AppPalette.of(context).onSurface))),
-            ]),
+  Widget build(BuildContext context) {
+    final dark = AppPalette.of(context).dark;
+    return ExcludeSemantics(
+      child: Container(
+        width: 116,
+        height: 116,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: dark ? const [Color(0xff101010), Color(0xff52514f)] : const [Color(0xffbcbab4), Color(0xffffffff)],
           ),
+          boxShadow: [
+            BoxShadow(
+                color: dark ? const Color(0x85000000) : const Color(0x42878175),
+                offset: const Offset(5, 10),
+                blurRadius: 20),
+            BoxShadow(
+                color: dark ? const Color(0x1dffffff) : Colors.white, offset: const Offset(-5, -5), blurRadius: 16),
+          ],
         ),
-      );
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: const Color(0xff151515)),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xff444442), Color(0xff242423), Color(0xff171717)],
+            ),
+          ),
+          child: const Center(
+              child: Text('</>',
+                  textDirection: TextDirection.ltr,
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                      color: Color(0xffedeae3),
+                      fontWeight: FontWeight.w500,
+                      fontSize: 36,
+                      height: 1,
+                      letterSpacing: -2,
+                      shadows: [Shadow(color: Colors.black, blurRadius: 4, offset: Offset(0, 2))]))),
+        ),
+      ),
+    );
+  }
 }
 
 class _ErrorBar extends StatelessWidget {
@@ -1735,4 +1809,107 @@ class _ErrorBar extends StatelessWidget {
           ]),
         ),
       );
+}
+
+class _Photo extends StatefulWidget {
+  const _Photo(this.path, this.size, {super.key});
+  final String path;
+  final double size;
+  @override
+  State<_Photo> createState() => _PhotoState();
+}
+
+class _PhotoState extends State<_Photo> {
+  late final Future<Uint8List> bytes = context
+      .findAncestorWidgetOfExactType<HomeScreen>()!
+      .controller
+      .storage
+      .files
+      .attachment(widget.path)
+      .then((b) => ImageCompressor.sanitize(b, edge: 264));
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+      dimension: widget.size,
+      child: FutureBuilder<Uint8List>(
+          future: bytes,
+          builder: (_, snap) => snap.hasData
+              ? Image.memory(snap.data!, fit: BoxFit.cover)
+              : Icon(snap.hasError ? Icons.broken_image : Icons.photo)));
+}
+
+class _ExternalImage extends StatefulWidget {
+  const _ExternalImage({required this.uri, super.key});
+  final Uri uri;
+  @override
+  State<_ExternalImage> createState() => _ExternalImageState();
+}
+
+class _ExternalImageState extends State<_ExternalImage> {
+  http.Client? client;
+  Uint8List? image;
+  bool failed = false;
+  Future<void> load() async {
+    final c = http.Client();
+    setState(() => client = c);
+    final timer = Timer(const Duration(seconds: 15), c.close);
+    try {
+      final response = await c.send(http.Request('GET', widget.uri)..followRedirects = false);
+      if (response.statusCode != 200 || response.headers['content-type']?.startsWith('image/') != true) {
+        throw const FormatException();
+      }
+      final data = BytesBuilder();
+      await for (final chunk in response.stream) {
+        if (data.length + chunk.length > 4 * 1024 * 1024) throw const FormatException();
+        data.add(chunk);
+      }
+      image = await ImageCompressor.sanitize(data.takeBytes(), edge: 1024);
+    } catch (_) {
+      failed = true;
+    } finally {
+      timer.cancel();
+      c.close();
+      if (mounted) setState(() => client = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    client?.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final u = widget.uri;
+    if (u.scheme != 'https' || u.host.isEmpty || u.userInfo.isNotEmpty) return const Text('[Blocked image]');
+    if (image != null) return Image.memory(image!);
+    return TextButton.icon(
+        onPressed: client == null ? load : null,
+        icon: const Icon(Icons.image_outlined),
+        label: Text('${failed ? "Retry" : "Load image from"} ${u.authority}', overflow: TextOverflow.ellipsis));
+  }
+}
+
+class _CodeBlock extends MarkdownElementBuilder {
+  @override
+  bool isBlockElement() => true;
+  @override
+  Widget? visitElementAfter(md.Element element, TextStyle? preferredStyle) {
+    final code = element.textContent;
+    final language =
+        element.children?.whereType<md.Element>().firstOrNull?.attributes['class']?.replaceFirst('language-', '') ??
+            'Code';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        Expanded(child: Text(language, overflow: TextOverflow.ellipsis)),
+        IconButton(
+            tooltip: 'Copy code',
+            onPressed: () => Clipboard.setData(ClipboardData(text: code)),
+            icon: const Icon(Icons.copy, size: 17))
+      ]),
+      SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SelectableText(code, style: const TextStyle(fontFamily: 'monospace')))
+    ]);
+  }
 }

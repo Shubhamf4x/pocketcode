@@ -59,7 +59,8 @@ class FakeApi extends ApiClient {
       yield const ChatDelta(text: 'partial');
       await Completer<void>().future;
     }
-    yield ChatDelta(text: call == 1 ? reply : 'ok', done: true, inputTokens: 12, outputTokens: 34, finishReason: 'stop');
+    yield ChatDelta(
+        text: call == 1 ? reply : 'ok', done: true, inputTokens: 12, outputTokens: 34, finishReason: 'stop');
   }
 }
 
@@ -91,6 +92,42 @@ Future<AppController> _readyController({ApiClient? apiClient, Directory? directo
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('changing provider with same model requires consent on retry edit and send even after restart', () async {
+    final api = FakeApi();
+    final c = await _readyController(apiClient: api);
+    await c.sendMessage('keep private');
+    final original = c.activeConversation!.messages.first.id;
+    await c.addOrEditProvider(
+        name: 'Second',
+        baseUrl: 'https://other.test/v1',
+        apiKey: 'fake',
+        protocol: ProviderProtocol.openAiCompatible,
+        models: ['m1'],
+        allowInsecureHttp: false);
+    await c.deleteProvider('p1');
+    await c.retryLast();
+    expect(await c.editUserMessage(original, 'edited'), isFalse);
+    await c.sendMessage('blocked');
+    expect(api._calls, 1);
+    final restored = AppController(c.storage, apiClient: api);
+    await restored.initialize();
+    await restored.retryLast();
+    expect(api._calls, 1);
+    restored.confirmHistory = (_, __) async => true;
+    await restored.sendMessage('approved');
+    expect(api._calls, 2);
+    expect(restored.activeConversation!.destination, contains('other.test'));
+    restored.dispose();
+    c.dispose();
+  });
+  test('one request mode stops automatic network retries', () async {
+    final api = FakeApi(failuresBeforeSuccess: 1)..allowExtra = false;
+    final c = await _readyController(apiClient: api);
+    await c.sendMessage('test');
+    expect(api._calls, 1);
+    expect(c.activeConversation!.messages.last.status, MessageStatus.error);
+    c.dispose();
+  });
 
   test('sendMessage streams reply, completes status, and persists', () async {
     final controller = await _readyController(apiClient: FakeApi(reply: 'hello world'));
@@ -158,7 +195,8 @@ void main() {
   });
 
   test('stream errors land in errorMessage and mark the assistant error', () async {
-    final controller = await _readyController(apiClient: FakeApi(error: const ApiException('Provider error (401): nope')));
+    final controller =
+        await _readyController(apiClient: FakeApi(error: const ApiException('Provider error (401): nope')));
     await controller.sendMessage('hi');
 
     expect(controller.errorMessage, contains('401'));
@@ -366,9 +404,14 @@ void main() {
   test('changing a provider origin requires a new key and binds it to that origin', () async {
     final controller = await _readyController(apiClient: FakeApi());
     final original = controller.providers.first;
-    Future<void> change(String key) => controller.addOrEditProvider(existing: original,
-      name: original.name, baseUrl: 'https://second.test/v1', apiKey: key,
-      protocol: original.protocol, models: original.models, allowInsecureHttp: false);
+    Future<void> change(String key) => controller.addOrEditProvider(
+        existing: original,
+        name: original.name,
+        baseUrl: 'https://second.test/v1',
+        apiKey: key,
+        protocol: original.protocol,
+        models: original.models,
+        allowInsecureHttp: false);
     await expectLater(change(''), throwsA(predicate((error) => error.toString().contains('new provider address'))));
     await change('replacement');
     expect(await controller.storage.readApiKey(original.id, origin: 'https://api.test'), isNull);
